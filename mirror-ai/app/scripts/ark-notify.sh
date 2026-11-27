@@ -34,8 +34,11 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 HISTORY="$WORK/empty"
 mkdir -p "$HISTORY"
-if git clone --quiet --filter=blob:none --sparse --depth 1 --branch "$BRANCH" "$REPO" "$WORK/repo" 2>"$WORK/clone.err"; then
-  git -C "$WORK/repo" sparse-checkout set "reports/$APP_ID"
+# Only each run's summary.json + run.json: the HTML/PDF reports and the README.html
+# bundle are large, and fetching them is slow and has dropped connections.
+if git clone --quiet --filter=blob:none --no-checkout --depth 1 --branch "$BRANCH" "$REPO" "$WORK/repo" 2>"$WORK/clone.err" \
+  && git -C "$WORK/repo" sparse-checkout set --no-cone "/reports/$APP_ID/*/summary.json" "/reports/$APP_ID/*/run.json" \
+  && git -C "$WORK/repo" checkout --quiet "$BRANCH" 2>>"$WORK/clone.err"; then
   [ -d "$WORK/repo/reports/$APP_ID" ] && HISTORY="$WORK/repo/reports/$APP_ID"
 else
   echo "ark-notify: could not clone $BRANCH ($(tail -1 "$WORK/clone.err")); treating this as a first check" >&2
