@@ -160,9 +160,11 @@ export function renderEmail(trajectory: Trajectory): Email {
   if (branch) header.push(branch);
   if (trajectory.workspace) header.push(`Workspace: ${trajectory.workspace}`);
   if (sectionsOnly) {
-    header.push(`Sections checked: ${sections.map((module) => module.label).join(", ")}`);
-    header.push(`(${sections.length}${trajectory.totalSections ? ` of ${trajectory.totalSections}` : ""} section${sections.length === 1 ? "" : "s"}, not the whole app)`);
-  } else if (trajectory.comparedWith) header.push(`Compared with the last check on ${day(trajectory.comparedWith)}`);
+    header.push(sections.map((module) => module.label).join(", "));
+  } else {
+    header.push("Whole Project");
+    if (trajectory.comparedWith) header.push(`Compared with the last check on ${day(trajectory.comparedWith)}`);
+  }
 
   // ---- middle block
   const middleText: string[] = [];

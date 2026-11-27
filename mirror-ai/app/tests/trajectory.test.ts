@@ -103,7 +103,9 @@ test("first check, module runs and the email", () => {
   assert.equal(trajectory.wholeApp!.notRechecked, 1);
   const email = renderEmail(trajectory);
   assert.match(email.subject, /^▲ \d+\.\d% better · Caribbean app · 1 section checked · 0 new problems$/);
-  assert.match(email.text, /\(1 of 2 section, not the whole app\)|\(1 of 2 sections, not the whole app\)/);
+  assert.match(email.text, /\nPay\n/);
+  assert.doesNotMatch(email.text, /Sections checked|not the whole app/);
+  assert.match(renderEmail(computeTrajectory(full, [], allChanged)).text, /\nWhole Project\n/);
   assert.match(email.text, /Whole app right now/);
   assert.match(email.html, /See full report/);
 });
