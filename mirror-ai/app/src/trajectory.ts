@@ -99,6 +99,8 @@ export interface Trajectory {
   scope: "project" | "modules";
   folder: string;
   /** Branch audited on each platform (the same name twice when they match). */
+  /** The Ark workspace the audit ran in, when known. */
+  workspace: string | null;
   androidBranch: string | null;
   iosBranch: string | null;
   reportUrl: string | null;
@@ -389,7 +391,7 @@ function wholeAppSince(current: Run, history: Run[]): Trajectory["wholeApp"] {
   return { percent, direction: directionOf(percent), since: full.meta.date, notRechecked };
 }
 
-export function computeTrajectory(current: Run, history: Run[], changedFiles: ChangedFiles, totalSections: number | null = null): Trajectory {
+export function computeTrajectory(current: Run, history: Run[], changedFiles: ChangedFiles, totalSections: number | null = null, workspace: string | null = null): Trajectory {
   const earlier = history
     .filter((run) => run.folder !== current.folder && !(current.meta.sessionId && run.meta.sessionId === current.meta.sessionId))
     .sort((a, b) => a.meta.date.localeCompare(b.meta.date));
@@ -414,6 +416,7 @@ export function computeTrajectory(current: Run, history: Run[], changedFiles: Ch
     date: meta.date,
     scope: meta.scope,
     folder: current.folder,
+    workspace: workspace || null,
     androidBranch: meta.android?.branch ?? meta.branch ?? null,
     iosBranch: meta.ios?.branch ?? meta.branch ?? null,
     reportUrl: meta.reportUrl ?? null,
@@ -521,7 +524,7 @@ export function main(argv: string[]): number {
   }
   const history = readHistory(historyDir);
   const changed = gitChangedFiles({ android: arg("--android-repo"), ios: arg("--ios-repo") });
-  const trajectory = computeTrajectory(current, history, changed, totalSectionsFrom(arg("--modules-index"), history));
+  const trajectory = computeTrajectory(current, history, changed, totalSectionsFrom(arg("--modules-index"), history), arg("--workspace") ?? null);
   const json = JSON.stringify(trajectory, null, 2) + "\n";
   const out = arg("--out");
   if (out) writeFileSync(out, json);

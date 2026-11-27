@@ -133,3 +133,11 @@ test("the email names the sprint and branch that were audited", async () => {
   now.meta.ios = { ...now.meta.ios, branch: "release/netpulse-parity" };
   assert.equal(branchLine(computeTrajectory(now, [before], allChanged)), "Android: caribbean/release/sprint-21 · iPhone: release/netpulse-parity");
 });
+
+test("the email names the workspace when known", () => {
+  const before = run("r1", "2026-11-01", [module("pay", [finding("BL-01", "High", ["a.kt"])])]);
+  const now = run("r2", "2026-11-02", [module("pay", [])]);
+  const named = renderEmail(computeTrajectory(now, [before], allChanged, null, "telco-mobile-apps-mirror-ai-superapp-caribbean-budget"));
+  assert.match(named.text, /Workspace: telco-mobile-apps-mirror-ai-superapp-caribbean-budget/);
+  assert.doesNotMatch(renderEmail(computeTrajectory(now, [before], allChanged)).text, /Workspace:/);
+});

@@ -48,8 +48,15 @@ fi
 CURRENT="$ART"
 if [ -n "$DEST" ] && [ -f "$WORK/repo/$DEST/run.json" ]; then CURRENT="$WORK/repo/$DEST"; fi
 
+# Ark workspace name: an explicit env var, else /workspace/<name>/<session> from WORKSPACE_ROOT.
+WS="${MIRROR_AI_WORKSPACE:-${ARK_WORKSPACE:-${ARK_WORKSPACE_NAME:-}}}"
+if [ -z "$WS" ] && [ -n "${WORKSPACE_ROOT:-}" ]; then
+  WS="$(basename "$(dirname "$WORKSPACE_ROOT")")"
+  case "$WS" in ""|/|.|workspace|workspaces|tmp|home|root) WS="" ;; esac
+fi
+
 node --experimental-strip-types "$APP/src/trajectory.ts" \
-  --current "$CURRENT" --history "$HISTORY" \
+  --current "$CURRENT" --history "$HISTORY" --workspace "$WS" \
   --android-repo "${MIRROR_AI_ANDROID_PATH:-}" --ios-repo "${MIRROR_AI_IOS_PATH:-}" \
   --modules-index "$ART/modules-index.json" --out "$ART/trajectory.json"
 

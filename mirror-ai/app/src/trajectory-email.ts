@@ -158,6 +158,7 @@ export function renderEmail(trajectory: Trajectory): Email {
   const header: string[] = [`${app} app · checked on ${day(trajectory.date)}`];
   const branch = branchLine(trajectory);
   if (branch) header.push(branch);
+  if (trajectory.workspace) header.push(`Workspace: ${trajectory.workspace}`);
   if (sectionsOnly) {
     header.push(`Sections checked: ${sections.map((module) => module.label).join(", ")}`);
     header.push(`(${sections.length}${trajectory.totalSections ? ` of ${trajectory.totalSections}` : ""} section${sections.length === 1 ? "" : "s"}, not the whole app)`);
