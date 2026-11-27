@@ -56,6 +56,35 @@ function isSection(module: ModuleTrend): boolean {
   return module.key !== "miscellaneous" && module.key !== SECURITY_KEY;
 }
 
+/** "Sprint 21" from a branch like caribbean/release/sprint-21 or feature/v2.28/sprint_2.28; null when the name has no sprint. */
+export function sprintOf(branch: string | null | undefined): string | null {
+  const match = /sprint[-_ ]?(\d+(?:\.\d+)?)/i.exec(branch ?? "");
+  return match ? `Sprint ${match[1]}` : null;
+}
+
+/** The header line naming what was audited: "Sprint 21 (caribbean/release/sprint-21)", or both branches when they differ. */
+export function branchLine(trajectory: Trajectory): string | null {
+  const android = trajectory.androidBranch;
+  const ios = trajectory.iosBranch;
+  if (!android && !ios) return null;
+  if (android && ios && android !== ios) {
+    const a = sprintOf(android);
+    const i = sprintOf(ios);
+    const sprint = a && a === i ? `${a} · ` : "";
+    return `${sprint}Android: ${android} · iPhone: ${ios}`;
+  }
+  const branch = (android ?? ios)!;
+  const sprint = sprintOf(branch);
+  return sprint ? `${sprint} (${branch})` : `Branch: ${branch}`;
+}
+
+function subjectSprint(trajectory: Trajectory): string | null {
+  const a = sprintOf(trajectory.androidBranch);
+  const i = sprintOf(trajectory.iosBranch);
+  if (a && i && a !== i) return `${a} / ${i}`;
+  return a ?? i;
+}
+
 export function subjectOf(trajectory: Trajectory): string {
   const app = `${appLabel(trajectory)} app`;
   const sections = trajectory.modules.filter(isSection);
@@ -64,6 +93,8 @@ export function subjectOf(trajectory: Trajectory): string {
   else if (trajectory.noCodeChange) parts.push(`● No code change · ${app}`);
   else if (trajectory.direction === "same") parts.push(`● About the same · ${app}`);
   else parts.push(`${ARROW[trajectory.direction!]} ${pct1(trajectory.percent!)} ${trajectory.direction} · ${app}`);
+  const sprint = subjectSprint(trajectory);
+  if (sprint) parts.push(sprint);
   if (trajectory.scope === "modules") parts.push(`${plural(sections.length, "section")} checked`);
   if (!trajectory.firstCheck) parts.push(plural(trajectory.newProblems, "new problem"));
   let subject = parts.join(" · ");
@@ -125,6 +156,8 @@ export function renderEmail(trajectory: Trajectory): Email {
 
   // ---- header lines
   const header: string[] = [`${app} app · checked on ${day(trajectory.date)}`];
+  const branch = branchLine(trajectory);
+  if (branch) header.push(branch);
   if (sectionsOnly) {
     header.push(`Sections checked: ${sections.map((module) => module.label).join(", ")}`);
     header.push(`(${sections.length}${trajectory.totalSections ? ` of ${trajectory.totalSections}` : ""} section${sections.length === 1 ? "" : "s"}, not the whole app)`);

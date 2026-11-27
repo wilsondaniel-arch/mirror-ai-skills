@@ -114,3 +114,22 @@ test("the MIME message encodes a UTF-8 subject and both parts", () => {
   assert.match(message, /text\/plain; charset=UTF-8/);
   assert.match(message, /text\/html; charset=UTF-8/);
 });
+
+test("the email names the sprint and branch that were audited", async () => {
+  const { branchLine, sprintOf } = await import("../src/trajectory-email.ts");
+  assert.equal(sprintOf("caribbean/release/sprint-21"), "Sprint 21");
+  assert.equal(sprintOf("feature/v2.28/sprint_2.28"), "Sprint 2.28");
+  assert.equal(sprintOf("feature/Sprint-22"), "Sprint 22");
+  assert.equal(sprintOf("caribbean/feature/dev"), null);
+  const before = run("r1", "2026-11-01", [module("pay", [finding("BL-01", "High", ["a.kt"])])]);
+  const now = run("r2", "2026-11-02", [module("pay", [])]);
+  now.meta.android = { ...now.meta.android, branch: "caribbean/release/sprint-21" };
+  now.meta.ios = { ...now.meta.ios, branch: "caribbean/release/sprint-21" };
+  const trajectory = computeTrajectory(now, [before], allChanged);
+  assert.equal(branchLine(trajectory), "Sprint 21 (caribbean/release/sprint-21)");
+  const email = renderEmail(trajectory);
+  assert.match(email.subject, /· Sprint 21 ·/);
+  assert.match(email.text, /Sprint 21 \(caribbean\/release\/sprint-21\)/);
+  now.meta.ios = { ...now.meta.ios, branch: "release/netpulse-parity" };
+  assert.equal(branchLine(computeTrajectory(now, [before], allChanged)), "Android: caribbean/release/sprint-21 · iPhone: release/netpulse-parity");
+});

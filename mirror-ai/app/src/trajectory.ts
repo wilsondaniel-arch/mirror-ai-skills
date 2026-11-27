@@ -98,6 +98,9 @@ export interface Trajectory {
   date: string;
   scope: "project" | "modules";
   folder: string;
+  /** Branch audited on each platform (the same name twice when they match). */
+  androidBranch: string | null;
+  iosBranch: string | null;
   reportUrl: string | null;
   jiraKey: string | null;
   jiraUrl: string | null;
@@ -411,6 +414,8 @@ export function computeTrajectory(current: Run, history: Run[], changedFiles: Ch
     date: meta.date,
     scope: meta.scope,
     folder: current.folder,
+    androidBranch: meta.android?.branch ?? meta.branch ?? null,
+    iosBranch: meta.ios?.branch ?? meta.branch ?? null,
     reportUrl: meta.reportUrl ?? null,
     jiraKey: meta.jiraKey ?? null,
     jiraUrl: meta.jiraUrl ?? null,
