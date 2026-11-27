@@ -1,0 +1,116 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { Finding, ModuleSummary, ReportSummary } from "../src/report-summary.ts";
+import { buildMessage } from "../src/send-mail.ts";
+import { renderEmail, subjectOf } from "../src/trajectory-email.ts";
+import { computeTrajectory, matchItems, type ChangedFiles, type Run } from "../src/trajectory.ts";
+
+const finding = (id: string, severity: Finding["severity"], files: string[], area = id): Finding => ({
+  kind: "business-logic",
+  id,
+  area,
+  severity,
+  confidence: "Confirmed",
+  weight: { High: 10, Medium: 4, Low: 1 }[severity],
+  files,
+  fingerprint: `fp-${files.join(",")}-${area}`,
+});
+
+const module = (key: string, findings: Finding[], score = 100 - findings.reduce((s, f) => s + f.weight, 0)): ModuleSummary => ({
+  key,
+  label: key.charAt(0).toUpperCase() + key.slice(1),
+  miscellaneous: false,
+  findings,
+  counts: { high: 0, highConfirmed: 0, medium: 0, low: 0, apiDrift: 0, uiDivergent: 0, hardcodedCopy: 0 },
+  coverage: 1,
+  incompleteSections: [],
+  score,
+  status: "green",
+});
+
+const run = (folder: string, date: string, modules: ModuleSummary[], scope: "project" | "modules" = "project", commit = date): Run => ({
+  folder,
+  meta: { app: "caribbean", date, scope, android: { commit: `a-${commit}` }, ios: { commit: `i-${commit}` }, reportUrl: "https://example/report.html", jiraKey: "TER-1" },
+  summary: { version: 1, modules, totals: {} as ReportSummary["totals"], score: null, status: "green" },
+});
+
+const allChanged: ChangedFiles = () => new Set(["a.kt", "b.kt", "c.kt", "d.kt"]);
+const noneChanged: ChangedFiles = () => new Set();
+
+test("a fix in a changed file is better; a new High in a changed file is worse", () => {
+  const before = run("r1", "2026-11-01", [module("pay", [finding("BL-01", "High", ["a.kt"]), finding("BL-02", "Medium", ["b.kt"])])]);
+  const fixed = run("r2", "2026-11-02", [module("pay", [finding("BL-02", "Medium", ["b.kt"])])]);
+  const better = computeTrajectory(fixed, [before], allChanged);
+  assert.equal(better.direction, "better");
+  assert.equal(better.fixed, 1);
+  assert.equal(better.newProblems, 0);
+  assert.ok(better.percent! > 0);
+
+  const broke = run("r3", "2026-11-02", [module("pay", [finding("BL-01", "High", ["a.kt"]), finding("BL-02", "Medium", ["b.kt"]), finding("BL-03", "High", ["c.kt"])])]);
+  const worse = computeTrajectory(broke, [before], allChanged);
+  assert.equal(worse.direction, "worse");
+  assert.equal(worse.newProblems, 1);
+  assert.equal(worse.bigOpen - worse.bigOpenBefore, 1);
+});
+
+test("changes in files nobody touched are discounted as checker noise", () => {
+  const before = run("r1", "2026-11-01", [module("pay", [finding("BL-01", "High", ["a.kt"])])]);
+  const after = run("r2", "2026-11-02", [module("pay", [finding("BL-09", "High", ["d.kt"], "something else")])]);
+  const touched = computeTrajectory(after, [before], allChanged);
+  const untouched = computeTrajectory(after, [before], noneChanged);
+  assert.equal(untouched.newProblems, 0);
+  assert.equal(untouched.fixed, 0);
+  assert.ok(Math.abs(untouched.percent!) < 5);
+  assert.equal(touched.newProblems, 1);
+});
+
+test("same commits on both platforms: no code change", () => {
+  const before = run("r1", "2026-11-01", [module("pay", [finding("BL-01", "High", ["a.kt"])])], "project", "same");
+  const after = run("r2", "2026-11-02", [module("pay", [])], "project", "same");
+  const trajectory = computeTrajectory(after, [before], allChanged);
+  assert.equal(trajectory.noCodeChange, true);
+  assert.match(subjectOf(trajectory), /No code change/);
+});
+
+test("a finding fixed earlier and back again counts as came back", () => {
+  const first = run("r1", "2026-11-01", [module("pay", [finding("BL-01", "High", ["a.kt"], "Idle timeout fallback")])]);
+  const second = run("r2", "2026-11-02", [module("pay", [])]);
+  const third = run("r3", "2026-11-03", [module("pay", [finding("BL-04", "High", ["a.kt"], "Idle timeout fallback value")])]);
+  const trajectory = computeTrajectory(third, [first, second], allChanged);
+  assert.equal(trajectory.cameBack, 1);
+  assert.equal(trajectory.newProblems, 0);
+});
+
+test("matching survives a renumbered row with the same files and wording", () => {
+  const a = finding("BL-01", "Medium", ["a.kt", "b.kt"], "Timeout unit parsing");
+  const b = { ...finding("BL-07", "Medium", ["a.kt", "b.kt", "c.kt"], "Timeout unit parsing differs"), fingerprint: "other" };
+  const items = (f: Finding) => [{ module: "m", kind: f.kind, area: f.area, files: f.files, fingerprint: f.fingerprint, weight: f.weight, big: false, serious: false }];
+  const { pairs } = matchItems(items(a), items(b));
+  assert.equal(pairs.length, 1);
+});
+
+test("first check, module runs and the email", () => {
+  const only = run("r1", "2026-11-01", [module("pay", [finding("BL-01", "High", ["a.kt"])])]);
+  const first = computeTrajectory(only, [], allChanged);
+  assert.equal(first.firstCheck, true);
+  assert.match(renderEmail(first).text, /First check, nothing to compare yet/);
+
+  const full = run("f", "2026-11-01", [module("pay", [finding("BL-01", "High", ["a.kt"])]), module("wallet", [finding("BL-01", "Medium", ["b.kt"])])]);
+  const partial = run("p", "2026-11-05", [module("pay", [])], "modules");
+  const trajectory = computeTrajectory(partial, [full], allChanged, 2);
+  assert.equal(trajectory.scope, "modules");
+  assert.ok(trajectory.wholeApp);
+  assert.equal(trajectory.wholeApp!.notRechecked, 1);
+  const email = renderEmail(trajectory);
+  assert.match(email.subject, /^▲ \d+\.\d% better · Caribbean app · 1 section checked · 0 new problems$/);
+  assert.match(email.text, /\(1 of 2 section, not the whole app\)|\(1 of 2 sections, not the whole app\)/);
+  assert.match(email.text, /Whole app right now/);
+  assert.match(email.html, /See full report/);
+});
+
+test("the MIME message encodes a UTF-8 subject and both parts", () => {
+  const message = buildMessage({ to: ["x@example.com"], subject: "▼ 16.7% worse", html: "<b>hi</b>", text: "hi" }, "bot@example.com");
+  assert.match(message, /Subject: =\?UTF-8\?B\?/);
+  assert.match(message, /text\/plain; charset=UTF-8/);
+  assert.match(message, /text\/html; charset=UTF-8/);
+});

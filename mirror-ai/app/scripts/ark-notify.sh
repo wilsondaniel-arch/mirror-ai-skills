@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Scores how the app moved since the last check and emails the summary.
+#
+#   ark-notify.sh <artifacts_dir>
+#
+# Runs after ark-publish.sh: reads publish.json for the published run folder,
+# sparse-clones reports/<app>/ from the reports branch (every earlier run's
+# summary.json + run.json), writes <artifacts_dir>/trajectory.json, then sends
+# the trend email (src/notify.ts) to MIRROR_AI_NOTIFY_TO.
+#
+# Environment:
+#   MIRROR_AI_NOTIFY_TO                    recipients, comma-separated
+#   MIRROR_AI_SMTP_USER / MIRROR_AI_SMTP_PASS (+ _HOST, _PORT, MIRROR_AI_MAIL_FROM)
+#   MIRROR_AI_ANDROID_PATH / MIRROR_AI_IOS_PATH  app repos, to see which files changed between commits
+#   MIRROR_AI_REPORTS_REPO, MIRROR_AI_REPORTS_BRANCH   as for ark-publish.sh
+set -euo pipefail
+
+ART="$(cd "${1:?usage: ark-notify.sh <artifacts_dir>}" && pwd)"
+APP="$(cd "$(dirname "$0")/.." && pwd)"
+REPO="${MIRROR_AI_REPORTS_REPO:-git@bitbucket.org:paytmteam/superapp-workspace.git}"
+
+for f in summary.json run.json; do
+  [ -f "$ART/$f" ] || { echo "ark-notify: $ART/$f is missing" >&2; exit 1; }
+done
+json() { node -e 'try{const v=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))[process.argv[2]];process.stdout.write(v==null?"":String(v))}catch{}' "$1" "$2"; }
+
+APP_ID="$(json "$ART/publish.json" app)"
+DEST="$(json "$ART/publish.json" folder)"
+BRANCH="$(json "$ART/publish.json" branch)"
+[ -n "$APP_ID" ] || APP_ID="$(node --experimental-strip-types -e 'const {appIdForMarket}=await import(process.argv[1]+"/src/run-meta.ts");const r=JSON.parse(require("node:fs").readFileSync(process.argv[2],"utf8"));process.stdout.write(appIdForMarket(r.market||r.app||""))' "$APP" "$ART/run.json")"
+BRANCH="${BRANCH:-${MIRROR_AI_REPORTS_BRANCH:-mirror-ai-reports}}"
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+HISTORY="$WORK/empty"
+mkdir -p "$HISTORY"
+if git clone --quiet --filter=blob:none --sparse --depth 1 --branch "$BRANCH" "$REPO" "$WORK/repo" 2>"$WORK/clone.err"; then
+  git -C "$WORK/repo" sparse-checkout set "reports/$APP_ID"
+  [ -d "$WORK/repo/reports/$APP_ID" ] && HISTORY="$WORK/repo/reports/$APP_ID"
+else
+  echo "ark-notify: could not clone $BRANCH ($(tail -1 "$WORK/clone.err")); treating this as a first check" >&2
+fi
+
+# The published copy of this run (final folder name, Jira key) when publish ran; else the artifacts.
+CURRENT="$ART"
+if [ -n "$DEST" ] && [ -f "$WORK/repo/$DEST/run.json" ]; then CURRENT="$WORK/repo/$DEST"; fi
+
+node --experimental-strip-types "$APP/src/trajectory.ts" \
+  --current "$CURRENT" --history "$HISTORY" \
+  --android-repo "${MIRROR_AI_ANDROID_PATH:-}" --ios-repo "${MIRROR_AI_IOS_PATH:-}" \
+  --modules-index "$ART/modules-index.json" --out "$ART/trajectory.json"
+
+node --experimental-strip-types "$APP/src/notify.ts" "$ART"
