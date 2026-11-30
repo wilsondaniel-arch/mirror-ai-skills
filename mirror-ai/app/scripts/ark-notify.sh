@@ -30,34 +30,39 @@ BRANCH="$(json "$ART/publish.json" branch)"
 [ -n "$APP_ID" ] || APP_ID="$(node --experimental-strip-types -e 'const {appIdForMarket}=await import(process.argv[1]+"/src/run-meta.ts");const r=JSON.parse(require("node:fs").readFileSync(process.argv[2],"utf8"));process.stdout.write(appIdForMarket(r.market||r.app||""))' "$APP" "$ART/run.json")"
 BRANCH="${BRANCH:-${MIRROR_AI_REPORTS_BRANCH:-mirror-ai-reports}}"
 
-WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
-HISTORY="$WORK/empty"
-mkdir -p "$HISTORY"
-# Only each run's summary.json + run.json: the HTML/PDF reports and the README.html
-# bundle are large, and fetching them is slow and has dropped connections.
-if git clone --quiet --filter=blob:none --no-checkout --depth 1 --branch "$BRANCH" "$REPO" "$WORK/repo" 2>"$WORK/clone.err" \
-  && git -C "$WORK/repo" sparse-checkout set --no-cone "/reports/$APP_ID/*/summary.json" "/reports/$APP_ID/*/run.json" \
-  && git -C "$WORK/repo" checkout --quiet "$BRANCH" 2>>"$WORK/clone.err"; then
-  [ -d "$WORK/repo/reports/$APP_ID" ] && HISTORY="$WORK/repo/reports/$APP_ID"
-else
-  echo "ark-notify: could not clone $BRANCH ($(tail -1 "$WORK/clone.err")); treating this as a first check" >&2
+# ark-publish.sh already wrote trajectory.json (and trend-report.html) when it ran: reuse it,
+# so the email and the published trend report agree.
+if [ ! -f "$ART/trajectory.json" ]; then
+  WORK="$(mktemp -d)"
+  trap 'rm -rf "$WORK"' EXIT
+  HISTORY="$WORK/empty"
+  mkdir -p "$HISTORY"
+  # Only each run's summary.json + run.json: the HTML/PDF reports and the README.html
+  # bundle are large, and fetching them is slow and has dropped connections.
+  if git clone --quiet --filter=blob:none --no-checkout --depth 1 --branch "$BRANCH" "$REPO" "$WORK/repo" 2>"$WORK/clone.err" \
+    && git -C "$WORK/repo" sparse-checkout set --no-cone "/reports/$APP_ID/*/summary.json" "/reports/$APP_ID/*/run.json" \
+    && git -C "$WORK/repo" checkout --quiet "$BRANCH" 2>>"$WORK/clone.err"; then
+    [ -d "$WORK/repo/reports/$APP_ID" ] && HISTORY="$WORK/repo/reports/$APP_ID"
+  else
+    echo "ark-notify: could not clone $BRANCH ($(tail -1 "$WORK/clone.err")); treating this as a first check" >&2
+  fi
+
+  # The published copy of this run (final folder name, Jira key) when publish ran; else the artifacts.
+  CURRENT="$ART"
+  if [ -n "$DEST" ] && [ -f "$WORK/repo/$DEST/run.json" ]; then CURRENT="$WORK/repo/$DEST"; fi
+
+  # Ark workspace name: an explicit env var, else /workspace/<name>/<session> from WORKSPACE_ROOT.
+  WS="${MIRROR_AI_WORKSPACE:-${ARK_WORKSPACE:-${ARK_WORKSPACE_NAME:-}}}"
+  if [ -z "$WS" ] && [ -n "${WORKSPACE_ROOT:-}" ]; then
+    WS="$(basename "$(dirname "$WORKSPACE_ROOT")")"
+    case "$WS" in ""|/|.|workspace|workspaces|tmp|home|root) WS="" ;; esac
+  fi
+
+  node --experimental-strip-types "$APP/src/trajectory.ts" \
+    --current "$CURRENT" --history "$HISTORY" --workspace "$WS" \
+    --android-repo "${MIRROR_AI_ANDROID_PATH:-}" --ios-repo "${MIRROR_AI_IOS_PATH:-}" \
+    --modules-index "$ART/modules-index.json" --out "$ART/trajectory.json"
+
 fi
-
-# The published copy of this run (final folder name, Jira key) when publish ran; else the artifacts.
-CURRENT="$ART"
-if [ -n "$DEST" ] && [ -f "$WORK/repo/$DEST/run.json" ]; then CURRENT="$WORK/repo/$DEST"; fi
-
-# Ark workspace name: an explicit env var, else /workspace/<name>/<session> from WORKSPACE_ROOT.
-WS="${MIRROR_AI_WORKSPACE:-${ARK_WORKSPACE:-${ARK_WORKSPACE_NAME:-}}}"
-if [ -z "$WS" ] && [ -n "${WORKSPACE_ROOT:-}" ]; then
-  WS="$(basename "$(dirname "$WORKSPACE_ROOT")")"
-  case "$WS" in ""|/|.|workspace|workspaces|tmp|home|root) WS="" ;; esac
-fi
-
-node --experimental-strip-types "$APP/src/trajectory.ts" \
-  --current "$CURRENT" --history "$HISTORY" --workspace "$WS" \
-  --android-repo "${MIRROR_AI_ANDROID_PATH:-}" --ios-repo "${MIRROR_AI_IOS_PATH:-}" \
-  --modules-index "$ART/modules-index.json" --out "$ART/trajectory.json"
 
 node --experimental-strip-types "$APP/src/notify.ts" "$ART"

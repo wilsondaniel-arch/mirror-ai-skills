@@ -1,0 +1,79 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { Finding, ModuleSummary, ReportSummary } from "../src/report-summary.ts";
+import { renderTrendReport } from "../src/trend-report.ts";
+import { computeTrajectory, type Run } from "../src/trajectory.ts";
+
+const finding = (id: string, severity: Finding["severity"], files: string[], area: string): Finding => ({
+  kind: "business-logic",
+  id,
+  area,
+  severity,
+  confidence: "Confirmed",
+  weight: { High: 10, Medium: 4, Low: 1 }[severity],
+  files,
+  fingerprint: `fp-${id}-${files.join(",")}`,
+});
+const module = (key: string, findings: Finding[]): ModuleSummary => ({
+  key,
+  label: key.charAt(0).toUpperCase() + key.slice(1),
+  miscellaneous: false,
+  findings,
+  counts: { high: 0, highConfirmed: 0, medium: 0, low: 0, apiDrift: 0, uiDivergent: 0, hardcodedCopy: 0 },
+  coverage: 1,
+  incompleteSections: [],
+  score: 100 - findings.reduce((s, f) => s + f.weight, 0),
+  status: "green",
+});
+const run = (folder: string, date: string, modules: ModuleSummary[]): Run => ({
+  folder,
+  meta: {
+    app: "caribbean",
+    date,
+    scope: "modules",
+    android: { commit: `a-${date}`, branch: "caribbean/release/sprint-21" },
+    ios: { commit: `i-${date}`, branch: "caribbean/release/sprint-21" },
+    jiraKey: "TER-1",
+    reportUrl: "https://example/r.html",
+  },
+  summary: { version: 1, modules, totals: {} as ReportSummary["totals"], score: null, status: "green" },
+});
+const changed = () => new Set(["app/src/Pay.kt", "Pay.swift"]);
+
+test("the trend report uses the parity report design and shows the trend detail", () => {
+  const old = finding("BL-01", "Medium", ["app/src/Pay.kt"], "Due date source");
+  const first = run("r1", "2026-11-01", [module("pay", [old, finding("BL-02", "High", ["Pay.swift"], "Card delete guard")])]);
+  const second = run("r2", "2026-11-05", [module("pay", [old, finding("BL-03", "High", ["app/src/Pay.kt", "Pay.swift"], "Wrong saved card")])]);
+  const html = renderTrendReport(computeTrajectory(second, [first], changed, 35, "ws-test"));
+  for (const part of ["site-header", "stat-card glass", "diff-card", "tab-btn", "<h1>Caribbean Sprint 21 Trend Report</h1>", "What happened", "Fix first", "Health over time", "Hotspots", "Open the longest", "Wrong saved card"])
+    assert.ok(html.includes(part), `missing ${part}`);
+  assert.match(html, /Card delete guard/); // fixed
+  assert.match(html, /Open since 1 Nov/); // BL-01 open across both checks
+});
+
+test("the hero shows only the title, cards are tinted by meaning and text stays one colour", () => {
+  const first = run("r1", "2026-11-01", [module("pay", [finding("BL-01", "High", ["app/src/Pay.kt"], "Due date"), finding("BL-02", "High", ["Pay.swift"], "Card guard")])]);
+  const second = run("r2", "2026-11-05", [module("pay", [finding("BL-02", "High", ["Pay.swift"], "Card guard")])]);
+  const html = renderTrendReport(computeTrajectory(second, [first], changed, 35, "ws-test"));
+  assert.doesNotMatch(html, /class="hero-sub"|Workspace ws-test|>Code changed</);
+  assert.doesNotMatch(html, /Trend Report\.<\/h1>/);
+  assert.match(html, /glass glass-positive hero-card/); // better
+  assert.match(html, /glass glass-negative"><div class="stat-label">Big issues open/); // one big issue still open
+  assert.doesNotMatch(html, /glass-shine|var\(--gt\)/);
+});
+
+test("the reports index shows the trend symbol and links it to trend-report.html", async () => {
+  const { appIndex, trendSymbol } = await import("../src/reports-home.ts");
+  assert.equal(trendSymbol({ direction: "better", percent: 10.7 }), "▲ 10.7%");
+  assert.equal(trendSymbol({ direction: "worse", percent: -4.25 }), "▼ 4.3%");
+  assert.equal(trendSymbol({ direction: "same", percent: 1 }), "●");
+  assert.equal(trendSymbol({ direction: null, percent: null, firstCheck: true }), "●");
+  assert.equal(trendSymbol(undefined), null);
+  const md = appIndex("caribbean", [
+    { folder: "Caribbean-PAY-2026-11-27", run: { date: "2026-11-27T10:00:00Z", scope: "modules", modules: ["PAY"], branch: "caribbean/release/sprint-21" }, files: ["parity-report.html", "trend-report.html", "trajectory.json"], trend: { direction: "better", percent: 10.7 } },
+    { folder: "Caribbean-PAY-2026-11-01", run: { date: "2026-11-01T10:00:00Z", scope: "modules", modules: ["PAY"], branch: "caribbean/release/sprint-21" }, files: ["parity-report.html"] },
+  ]);
+  assert.match(md, /\| Report name \| Trend \|/);
+  assert.match(md, /\[▲ 10\.7%\]\(Caribbean-PAY-2026-11-27\/trend-report\.html\)/);
+  assert.match(md, /\| \[Caribbean-PAY-2026-11-01\]\(Caribbean-PAY-2026-11-01\/\) \| — \|/);
+});

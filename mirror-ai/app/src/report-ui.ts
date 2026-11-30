@@ -215,7 +215,7 @@ const col = (t: Table, ...names: RegExp[]) => t.head.findIndex((h) => names.some
 
 // ─────────────────────────── inline helpers ───────────────────────────
 
-const esc = (v: unknown) =>
+export const esc = (v: unknown) =>
   String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
 
 function inline(text: string): string {
@@ -442,17 +442,17 @@ function parseHc(blocks: Block[]): { rows: HcRow[]; intro: string } {
 
 // ─────────────────────────── HTML pieces ───────────────────────────
 
-const stat = (label: string, value: string | number, sub: string, tone = "") =>
+export const stat = (label: string, value: string | number, sub: string, tone = "") =>
   `<div class="stat-card"><div class="stat-label">${esc(label)}</div><div class="stat-value ${tone}">${esc(value)}</div><div class="stat-sub">${esc(sub)}</div></div>`;
-const statBar = (cards: string[]) => `<div class="stat-bar">${cards.join("")}</div>`;
-const secHead = (title: string) => `<div class="sec-head"><h2 class="sec-title">${esc(title)}</h2><div class="sec-rule"></div></div>`;
-const notice = (html: string, icon = "ℹ") => `<div class="notice"><span class="notice-icon">${icon}</span><div>${html}</div></div>`;
+export const statBar = (cards: string[]) => `<div class="stat-bar">${cards.join("")}</div>`;
+export const secHead = (title: string) => `<div class="sec-head"><h2 class="sec-title">${esc(title)}</h2><div class="sec-rule"></div></div>`;
+export const notice = (html: string, icon = "ℹ") => `<div class="notice"><span class="notice-icon">${icon}</span><div>${html}</div></div>`;
 
-function card(id: string, head: string, badges: string, body: string, open: boolean): string {
+export function card(id: string, head: string, badges: string, body: string, open: boolean): string {
   const k = `if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleCard('${id}')}`;
   return `<div class="diff-card${open ? " open" : ""}" id="${id}"><div class="diff-card-head" role="button" tabindex="0" aria-expanded="${open}" onclick="toggleCard('${id}')" onkeydown="${k}">${head}<div class="badge-row">${badges}<span class="chevron">▶</span></div></div><div class="diff-body">${body}</div></div>`;
 }
-const cardHead = (idText: string, title: string) =>
+export const cardHead = (idText: string, title: string) =>
   `<div class="diff-id-row"><span class="diff-id">${esc(idText)}</span><span class="diff-title">${inline(title)}</span></div>`;
 
 function pane(label: string, cls: "android" | "ios", text: string): string {
@@ -493,7 +493,7 @@ function textNotices(blocks: Block[]): string {
   return out + proseHtml(rest);
 }
 
-const sevClass = (s: string) => (/critical|high/i.test(s) ? "badge-high" : /medium/i.test(s) ? "badge-medium" : /low/i.test(s) ? "badge-low" : "badge-potential");
+export const sevClass = (s: string) => (/critical|high/i.test(s) ? "badge-high" : /medium/i.test(s) ? "badge-medium" : /low/i.test(s) ? "badge-low" : "badge-potential");
 const confClass = (s: string) => (/^confirmed/i.test(s) ? "badge-confirmed" : "badge-potential");
 
 function idRange(ids: string[]): string {
@@ -779,6 +779,65 @@ function secSection(v: ModuleView): { html: string; critical: number; high: numb
 
 // ─────────────────────────── document ───────────────────────────
 
+/** Styles the report page adds on top of public/report-ui.css (header meta, prose, …); shared with the trend report. */
+export const REPORT_EXTRA_CSS = `
+  .md-prose { font-size: 14px; line-height: 1.65; color: var(--text-secondary); }
+  .md-prose h1,.md-prose h2,.md-prose h3,.md-prose h4 { color: var(--text-primary); margin: 22px 0 10px; font-weight: 600; }
+  .md-prose p { margin: 0 0 12px; } .md-prose ul,.md-prose ol { margin: 0 0 12px 22px; }
+  .md-prose blockquote { border-left: 3px solid var(--paytm); padding: 8px 14px; margin: 0 0 12px; background: var(--bg-panel); }
+  .split-code .path, .impact-bar .path { overflow-wrap: anywhere; word-break: break-word; }
+  .impact-bar .path { display: block; margin-top: 6px; font-size: 12px; }
+  .split-view { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
+  .split-view.split-merged { grid-template-columns: minmax(0,1fr); }
+  @media (max-width: 800px) { .split-view { grid-template-columns: minmax(0,1fr); } }
+  .hc-filter-row input[type=search] { flex: 1 1 240px; max-width: 340px; border: 1px solid var(--border); border-radius: 100px; font: 400 15px var(--sans); padding: 9px 18px; color: var(--text-primary); background: #F6FAFD; }
+  .hc-filter-row input[type=search]::placeholder { color: var(--text-tertiary); }
+  /* Header: brand far left, audit details far right */
+  .site-header { padding: 0 24px; }
+  .header-inner { max-width: none; gap: 24px; }
+  .header-brand { flex: 0 1 auto; min-width: 0; }
+  .header-meta { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; gap: 4px 0; font-family: var(--sans); font-size: 12px; color: rgba(246,250,253,0.72); letter-spacing: 0; }
+  .hm-item { display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap; }
+  .hm-label { color: rgba(246,250,253,0.55); font-weight: 500; }
+  .hm-branch, .hm-ticket { color: #F6FAFD; font-weight: 600; text-decoration: none; }
+  .hm-date { color: rgba(246,250,253,0.85); }
+  .hm-ticket { padding: 1px 9px; border-radius: 980px; background: rgba(246,250,253,0.14); }
+  a.hm-branch:hover { text-decoration: underline; text-underline-offset: 3px; }
+  a.hm-ticket:hover { background: rgba(246,250,253,0.26); }
+  .header-meta a:focus-visible { outline: 2px solid #B3CFE5; outline-offset: 2px; border-radius: 4px; }
+  .hm-sep { width: 1px; height: 12px; margin: 0 12px; background: rgba(246,250,253,0.25); align-self: center; }
+  @media (max-width: 800px) { .site-header { padding: 0 16px 12px; } .header-inner { height: auto; min-height: 48px; padding-top: 12px; gap: 8px; } .header-meta { justify-content: flex-start; gap: 6px 16px; } .hm-sep { display: none; } }
+  @media print { .header-meta a { color: inherit; } }
+
+  /* Module dropdown — apple.com nav flyout style */
+  .modules { display: flex; justify-content: center; position: relative; z-index: 95; } /* above the sticky tabs (90), below the header (100) */
+  .mod-dd { position: relative; display: flex; justify-content: center; width: 100%; max-width: 1080px; }
+  .mod-dd-btn { display: inline-flex; align-items: center; gap: 10px; height: 44px; padding: 0 18px 0 20px; border: 0; border-radius: 980px; cursor: pointer; font: inherit; color: #1d1d1f; background: rgba(255,255,255,0.86); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); box-shadow: inset 0 0 0 1px rgba(0,0,0,0.08), 0 2px 12px rgba(10,25,49,0.06); transition: box-shadow .24s cubic-bezier(.4,0,.6,1), background .24s; }
+  .mod-dd-btn:hover { background: #fff; box-shadow: inset 0 0 0 1px rgba(0,0,0,0.12), 0 4px 18px rgba(10,25,49,0.10); }
+  .mod-dd-btn:focus-visible { outline: 2px solid #0071e3; outline-offset: 3px; }
+  .mod-dd-kicker { font-size: 12px; font-weight: 500; color: #6e6e73; letter-spacing: -0.01em; }
+  .mod-dd-name { font-size: 17px; font-weight: 600; letter-spacing: -0.022em; }
+  .mod-dd-count { font-size: 12px; font-weight: 600; min-width: 22px; text-align: center; padding: 1px 8px; border-radius: 980px; background: #0A1931; color: #F6FAFD; }
+  .mod-dd-chev { color: #6e6e73; transition: transform .24s cubic-bezier(.4,0,.6,1); }
+  .mod-dd-btn[aria-expanded="true"] .mod-dd-chev { transform: rotate(180deg); }
+  .mod-dd-panel { position: absolute; top: calc(100% + 10px); left: 50%; width: min(720px, calc(100vw - 32px)); transform: translate(-50%, -8px); opacity: 0; padding: 26px 34px 30px; border-radius: 18px; background: rgba(250,250,252,0.96); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); box-shadow: 0 0 0 1px rgba(0,0,0,0.06), 0 24px 60px rgba(10,25,49,0.18); transition: opacity .24s cubic-bezier(.4,0,.6,1), transform .24s cubic-bezier(.4,0,.6,1); }
+  .mod-dd.open .mod-dd-panel { opacity: 1; transform: translate(-50%, 0); }
+  .mod-dd-eyebrow { font-size: 12px; font-weight: 400; color: #6e6e73; margin-bottom: 14px; letter-spacing: -0.01em; }
+  .mod-dd .modules-inner { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 2px 28px; background: none; box-shadow: none; padding: 0; border-radius: 0; overflow: visible; max-width: none; }
+  .mod-dd .mod-tile { display: flex; flex-direction: row; align-items: baseline; justify-content: space-between; gap: 12px; height: auto; padding: 7px 0; border-radius: 0; background: none !important; box-shadow: none !important; color: #1d1d1f; text-align: left; opacity: 0; transform: translateY(-4px); transition: opacity .3s ease, transform .3s ease, color .2s; }
+  .mod-dd.open .mod-tile { opacity: 1; transform: none; }
+  .mod-dd .mod-tile .mod-name { font-size: 24px; font-weight: 600; letter-spacing: -0.015em; line-height: 1.17; color: inherit; }
+  .mod-dd .mod-tile .mod-status { background: none !important; color: #6e6e73 !important; font-size: 14px; font-weight: 500; padding: 0; min-width: 0; margin: 0; }
+  .mod-dd .mod-tile:hover, .mod-dd .mod-tile:focus-visible { color: #0066cc; outline: none; }
+  .mod-dd .mod-tile.active { color: #0A1931; }
+  .mod-dd .mod-tile.active .mod-name::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 10px; border-radius: 50%; background: #0071e3; vertical-align: middle; }
+  .mod-dd-scrim { position: fixed; inset: 0; z-index: -1; background: rgba(10,25,49,0.18); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+  /* Phones: a full-width sheet under the header, as apple.com does, pinned to the viewport so page overflow cannot push it off-screen */
+  @media (max-width: 800px) { .mod-dd-panel { position: fixed; top: calc(56px + env(safe-area-inset-top, 0px)); left: 0; right: 0; width: auto; max-height: calc(100dvh - 56px); overflow-y: auto; transform: translateY(-8px); border-radius: 0 0 18px 18px; padding: 22px 24px 28px; } .mod-dd.open .mod-dd-panel { transform: none; } .mod-dd .modules-inner { grid-template-columns: 1fr; } .mod-dd .mod-tile { padding: 9px 0; } .mod-dd .mod-tile .mod-name { font-size: 24px; } .mod-dd-kicker { display: none; } }
+  @media (prefers-reduced-motion: reduce) { .mod-dd-panel, .mod-dd .mod-tile, .mod-dd-chev { transition: none; } }
+  @media print { .site-header,.nav-tabs { position: static; } .section { display: block !important; page-break-before: always; } .diff-body { display: block !important; } .modules,.hc-filter-row,.sev-bar { display: none; } }
+`;
+
 export function renderReportUi(markdown: string, opts: { title?: string; meta?: RunMeta } = {}): { html: string; md: string } {
   const { preamble, modules } = parseReport(markdown);
   const views = modules.map(buildView);
@@ -851,63 +910,7 @@ export function renderReportUi(markdown: string, opts: { title?: string; meta?: 
   }
 
   const css = readFileSync(path.join(projectRoot, "public/report-ui.css"), "utf8");
-  const extraCss = `
-  .md-prose { font-size: 14px; line-height: 1.65; color: var(--text-secondary); }
-  .md-prose h1,.md-prose h2,.md-prose h3,.md-prose h4 { color: var(--text-primary); margin: 22px 0 10px; font-weight: 600; }
-  .md-prose p { margin: 0 0 12px; } .md-prose ul,.md-prose ol { margin: 0 0 12px 22px; }
-  .md-prose blockquote { border-left: 3px solid var(--paytm); padding: 8px 14px; margin: 0 0 12px; background: var(--bg-panel); }
-  .split-code .path, .impact-bar .path { overflow-wrap: anywhere; word-break: break-word; }
-  .impact-bar .path { display: block; margin-top: 6px; font-size: 12px; }
-  .split-view { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
-  .split-view.split-merged { grid-template-columns: minmax(0,1fr); }
-  @media (max-width: 800px) { .split-view { grid-template-columns: minmax(0,1fr); } }
-  .hc-filter-row input[type=search] { flex: 1 1 240px; max-width: 340px; border: 1px solid var(--border); border-radius: 100px; font: 400 15px var(--sans); padding: 9px 18px; color: var(--text-primary); background: #F6FAFD; }
-  .hc-filter-row input[type=search]::placeholder { color: var(--text-tertiary); }
-  /* Header: brand far left, audit details far right */
-  .site-header { padding: 0 24px; }
-  .header-inner { max-width: none; gap: 24px; }
-  .header-brand { flex: 0 1 auto; min-width: 0; }
-  .header-meta { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; gap: 4px 0; font-family: var(--sans); font-size: 12px; color: rgba(246,250,253,0.72); letter-spacing: 0; }
-  .hm-item { display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap; }
-  .hm-label { color: rgba(246,250,253,0.55); font-weight: 500; }
-  .hm-branch, .hm-ticket { color: #F6FAFD; font-weight: 600; text-decoration: none; }
-  .hm-date { color: rgba(246,250,253,0.85); }
-  .hm-ticket { padding: 1px 9px; border-radius: 980px; background: rgba(246,250,253,0.14); }
-  a.hm-branch:hover { text-decoration: underline; text-underline-offset: 3px; }
-  a.hm-ticket:hover { background: rgba(246,250,253,0.26); }
-  .header-meta a:focus-visible { outline: 2px solid #B3CFE5; outline-offset: 2px; border-radius: 4px; }
-  .hm-sep { width: 1px; height: 12px; margin: 0 12px; background: rgba(246,250,253,0.25); align-self: center; }
-  @media (max-width: 800px) { .site-header { padding: 0 16px 12px; } .header-inner { height: auto; min-height: 48px; padding-top: 12px; gap: 8px; } .header-meta { justify-content: flex-start; gap: 6px 16px; } .hm-sep { display: none; } }
-  @media print { .header-meta a { color: inherit; } }
-
-  /* Module dropdown — apple.com nav flyout style */
-  .modules { display: flex; justify-content: center; position: relative; z-index: 95; } /* above the sticky tabs (90), below the header (100) */
-  .mod-dd { position: relative; display: flex; justify-content: center; width: 100%; max-width: 1080px; }
-  .mod-dd-btn { display: inline-flex; align-items: center; gap: 10px; height: 44px; padding: 0 18px 0 20px; border: 0; border-radius: 980px; cursor: pointer; font: inherit; color: #1d1d1f; background: rgba(255,255,255,0.86); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); box-shadow: inset 0 0 0 1px rgba(0,0,0,0.08), 0 2px 12px rgba(10,25,49,0.06); transition: box-shadow .24s cubic-bezier(.4,0,.6,1), background .24s; }
-  .mod-dd-btn:hover { background: #fff; box-shadow: inset 0 0 0 1px rgba(0,0,0,0.12), 0 4px 18px rgba(10,25,49,0.10); }
-  .mod-dd-btn:focus-visible { outline: 2px solid #0071e3; outline-offset: 3px; }
-  .mod-dd-kicker { font-size: 12px; font-weight: 500; color: #6e6e73; letter-spacing: -0.01em; }
-  .mod-dd-name { font-size: 17px; font-weight: 600; letter-spacing: -0.022em; }
-  .mod-dd-count { font-size: 12px; font-weight: 600; min-width: 22px; text-align: center; padding: 1px 8px; border-radius: 980px; background: #0A1931; color: #F6FAFD; }
-  .mod-dd-chev { color: #6e6e73; transition: transform .24s cubic-bezier(.4,0,.6,1); }
-  .mod-dd-btn[aria-expanded="true"] .mod-dd-chev { transform: rotate(180deg); }
-  .mod-dd-panel { position: absolute; top: calc(100% + 10px); left: 50%; width: min(720px, calc(100vw - 32px)); transform: translate(-50%, -8px); opacity: 0; padding: 26px 34px 30px; border-radius: 18px; background: rgba(250,250,252,0.96); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); box-shadow: 0 0 0 1px rgba(0,0,0,0.06), 0 24px 60px rgba(10,25,49,0.18); transition: opacity .24s cubic-bezier(.4,0,.6,1), transform .24s cubic-bezier(.4,0,.6,1); }
-  .mod-dd.open .mod-dd-panel { opacity: 1; transform: translate(-50%, 0); }
-  .mod-dd-eyebrow { font-size: 12px; font-weight: 400; color: #6e6e73; margin-bottom: 14px; letter-spacing: -0.01em; }
-  .mod-dd .modules-inner { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 2px 28px; background: none; box-shadow: none; padding: 0; border-radius: 0; overflow: visible; max-width: none; }
-  .mod-dd .mod-tile { display: flex; flex-direction: row; align-items: baseline; justify-content: space-between; gap: 12px; height: auto; padding: 7px 0; border-radius: 0; background: none !important; box-shadow: none !important; color: #1d1d1f; text-align: left; opacity: 0; transform: translateY(-4px); transition: opacity .3s ease, transform .3s ease, color .2s; }
-  .mod-dd.open .mod-tile { opacity: 1; transform: none; }
-  .mod-dd .mod-tile .mod-name { font-size: 24px; font-weight: 600; letter-spacing: -0.015em; line-height: 1.17; color: inherit; }
-  .mod-dd .mod-tile .mod-status { background: none !important; color: #6e6e73 !important; font-size: 14px; font-weight: 500; padding: 0; min-width: 0; margin: 0; }
-  .mod-dd .mod-tile:hover, .mod-dd .mod-tile:focus-visible { color: #0066cc; outline: none; }
-  .mod-dd .mod-tile.active { color: #0A1931; }
-  .mod-dd .mod-tile.active .mod-name::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 10px; border-radius: 50%; background: #0071e3; vertical-align: middle; }
-  .mod-dd-scrim { position: fixed; inset: 0; z-index: -1; background: rgba(10,25,49,0.18); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
-  /* Phones: a full-width sheet under the header, as apple.com does, pinned to the viewport so page overflow cannot push it off-screen */
-  @media (max-width: 800px) { .mod-dd-panel { position: fixed; top: calc(56px + env(safe-area-inset-top, 0px)); left: 0; right: 0; width: auto; max-height: calc(100dvh - 56px); overflow-y: auto; transform: translateY(-8px); border-radius: 0 0 18px 18px; padding: 22px 24px 28px; } .mod-dd.open .mod-dd-panel { transform: none; } .mod-dd .modules-inner { grid-template-columns: 1fr; } .mod-dd .mod-tile { padding: 9px 0; } .mod-dd .mod-tile .mod-name { font-size: 24px; } .mod-dd-kicker { display: none; } }
-  @media (prefers-reduced-motion: reduce) { .mod-dd-panel, .mod-dd .mod-tile, .mod-dd-chev { transition: none; } }
-  @media print { .site-header,.nav-tabs { position: static; } .section { display: block !important; page-break-before: always; } .diff-body { display: block !important; } .modules,.hc-filter-row,.sev-bar { display: none; } }
-`;
+  const extraCss = REPORT_EXTRA_CSS;
   const metaLine = [meta.market, branchLabel(metaBranch(meta)), meta.android ? `android @ ${meta.android}` : "", meta.ios ? `ios @ ${meta.ios}` : "", meta.date].filter(Boolean).join(" · ");
   const first = views[0]?.mod.key ?? "";
   const script = `

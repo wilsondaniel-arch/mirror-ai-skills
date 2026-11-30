@@ -46,6 +46,9 @@ export interface Run {
 
 /** One finding, parity or security, in a form two runs can be matched on. */
 export interface Item {
+  id: string;
+  /** High / Medium / Low, or Critical … Info for security. */
+  severity: string;
   module: string;
   kind: string;
   area: string;
@@ -89,6 +92,31 @@ export interface ModuleTrend {
   newSerious: number;
   bigOpen: number;
   bigOpenBefore: number;
+  /** The rows behind newProblems / fixed / cameBack, for the trend report. */
+  problems: { added: ProblemRow[]; fixed: ProblemRow[]; cameBack: ProblemRow[]; stillOpen: OpenRow[] };
+  /** Problem counts per type (Logic / UI / API / Security), last check and now. */
+  mix: Record<string, { before: number; now: number }>;
+  /** This section's health in every run that audited it (oldest first, one point per day). */
+  history: { date: string; folder: string; score: number }[];
+}
+
+/** One problem as the trend report lists it. */
+export interface ProblemRow {
+  section: string;
+  id: string;
+  severity: string;
+  kind: string;
+  area: string;
+  files: string[];
+  serious: boolean;
+}
+
+/** A problem still open now, with how long it has been open. */
+export interface OpenRow extends ProblemRow {
+  /** Date of the first check that found it. */
+  since: string;
+  /** How many checks have found it, this one included. */
+  checks: number;
 }
 
 export interface Trajectory {
@@ -104,6 +132,8 @@ export interface Trajectory {
   androidBranch: string | null;
   iosBranch: string | null;
   reportUrl: string | null;
+  /** The published trend-report.html, when known (set by notify.ts from publish.json). */
+  trendUrl?: string | null;
   jiraKey: string | null;
   jiraUrl: string | null;
   /** Total sections in the app (for "2 of 41 sections"). */
@@ -123,6 +153,16 @@ export interface Trajectory {
   bigOpen: number;
   bigOpenBefore: number;
   modules: ModuleTrend[];
+  /** Files changed since the last check, per platform; null when the commits could not be compared. */
+  codeChanges: { android: number | null; ios: number | null };
+  /** Files with the most open problems now (all sections in this run). */
+  hotspots: { file: string; platform: "android" | "ios" | "other"; open: number; big: number }[];
+  /** Problem counts per type over the compared sections, last check and now. */
+  mix: Record<string, { before: number; now: number }>;
+  /** Problems open across the most checks (oldest first). */
+  longestOpen: OpenRow[];
+  /** Health of the sections checked in this run, in every run that audited them (oldest first, one point per day). */
+  healthHistory: { date: string; folder: string; score: number }[];
   /** Module runs only: the whole app now (latest result per section) against the last full check. */
   wholeApp: { percent: number; direction: "better" | "worse" | "same"; since: string; notRechecked: number } | null;
 }
@@ -146,6 +186,8 @@ export function itemsOf(module: ModuleSummary): Item[] {
     .filter((finding) => finding.kind !== "security")
     .map((finding) => ({
       module: module.key,
+      id: finding.id,
+      severity: finding.severity,
       kind: finding.kind,
       area: finding.area,
       files: finding.files,
@@ -161,6 +203,8 @@ export function itemsOf(module: ModuleSummary): Item[] {
     const serious = finding.severity === "Critical" || finding.severity === "High";
     items.push({
       module: module.key,
+      id: finding.id,
+      severity: finding.severity,
       kind: "security",
       area: `${finding.domain} ${finding.id}`,
       files: finding.files,
@@ -269,6 +313,40 @@ function olderItems(key: string, history: Run[], baselineDate: string): Item[] {
     .flatMap((run) => run.summary.modules.filter((module) => module.key === key && scored(module)).flatMap(itemsOf));
 }
 
+export function platformOf(file: string): "android" | "ios" | "other" {
+  if (/\.(swift|plist|m|h|xcconfig|entitlements|resolved|storyboard|xib)$/i.test(file) || /(^|\/)[^/]*-iOS\//.test(file)) return "ios";
+  if (/\.(kt|kts|java|xml|gradle|pro|toml)$/i.test(file)) return "android";
+  return "other";
+}
+
+export function typeOf(kind: string): string {
+  if (kind === "business-logic") return "Logic";
+  if (kind === "ui-divergent") return "UI";
+  if (kind === "security") return "Security";
+  return "API";
+}
+
+function mixOf(before: Item[], after: Item[]): Record<string, { before: number; now: number }> {
+  const mix: Record<string, { before: number; now: number }> = {};
+  for (const item of before) (mix[typeOf(item.kind)] ??= { before: 0, now: 0 }).before++;
+  for (const item of after) (mix[typeOf(item.kind)] ??= { before: 0, now: 0 }).now++;
+  return mix;
+}
+
+/** First check (strictly before `date`) that found this problem in this section, and how many checks found it. */
+function openSince(item: Item, key: string, history: Run[], date: string): { since: string; checks: number } {
+  let since = date;
+  let checks = 1;
+  for (const run of history) {
+    if (run.meta.date >= date) continue;
+    const module = run.summary.modules.find((entry) => entry.key === key && scored(entry));
+    if (!module || !itemsOf(module).some((old) => sameFinding(old, item))) continue;
+    if (run.meta.date < since) since = run.meta.date;
+    checks++;
+  }
+  return { since, checks };
+}
+
 function sameCommits(left: RunMetaLite, right: RunMetaLite): boolean {
   return Boolean(left.android?.commit && left.ios?.commit && left.android.commit === right.android?.commit && left.ios.commit === right.ios?.commit);
 }
@@ -300,6 +378,9 @@ export function moduleTrend(current: ModuleSummary, meta: RunMetaLite, history: 
     newSerious: 0,
     bigOpen,
     bigOpenBefore: 0,
+    problems: { added: [], fixed: [], cameBack: [], stillOpen: [] },
+    mix: mixOf([], after),
+    history: [],
   };
   if (!base || !scored(current)) return empty;
 
@@ -316,10 +397,16 @@ export function moduleTrend(current: ModuleSummary, meta: RunMetaLite, history: 
   let newProblems = 0;
   let cameBack = 0;
   let newSerious = 0;
+  const row = (item: Item): ProblemRow => ({ section: current.label, id: item.id, severity: item.severity, kind: item.kind, area: item.area, files: item.files, serious: item.serious });
+  const problems: ModuleTrend["problems"] = { added: [], fixed: [], cameBack: [], stillOpen: [] };
+  for (const [, now] of pairs) problems.stillOpen.push({ ...row(now), ...openSince(now, current.key, history, meta.date) });
   for (const item of removed) {
     const changed = platformsChanged(item, android, ios);
     gain += item.weight * (changed === true ? 1 : changed === false ? UNTOUCHED_FIX : UNKNOWN);
-    if (changed !== false) fixed++;
+    if (changed !== false) {
+      fixed++;
+      problems.fixed.push(row(item));
+    }
   }
   for (const item of added) {
     const changed = platformsChanged(item, android, ios);
@@ -327,8 +414,13 @@ export function moduleTrend(current: ModuleSummary, meta: RunMetaLite, history: 
     const back = changed !== false && older.some((old) => sameFinding(old, item));
     const factor = changed === true ? 1 : changed === false ? UNTOUCHED_NEW : UNKNOWN;
     loss += item.weight * factor * (back ? CAME_BACK : 1);
-    if (back) cameBack++;
-    else if (changed !== false) newProblems++;
+    if (back) {
+      cameBack++;
+      problems.cameBack.push(row(item));
+    } else if (changed !== false) {
+      newProblems++;
+      problems.added.push(row(item));
+    }
     if (item.serious && changed !== false) newSerious++;
   }
   for (const [old, now] of pairs) {
@@ -351,7 +443,23 @@ export function moduleTrend(current: ModuleSummary, meta: RunMetaLite, history: 
     cameBack,
     newSerious,
     bigOpenBefore: before.filter((item) => item.big).length,
+    problems,
+    mix: mixOf(before, after),
   };
+}
+
+/** Mean score of the given sections in every run that audited at least one of them, oldest first, one point per day (India time). */
+function healthHistoryOf(keys: Set<string>, runs: Run[]): Trajectory["healthHistory"] {
+  const points: Trajectory["healthHistory"] = [];
+  const dayOf = (iso: string) => new Date(iso).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  for (const run of runs) {
+    const scores = run.summary.modules.filter((module) => keys.has(module.key) && module.score !== null).map((module) => module.score!);
+    if (!scores.length) continue;
+    const point = { date: run.meta.date, folder: run.folder, score: Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) };
+    if (points.length && dayOf(points[points.length - 1].date) === dayOf(point.date)) points[points.length - 1] = point;
+    else points.push(point);
+  }
+  return points;
 }
 
 const mean = (values: number[]) => (values.length ? Math.round(values.reduce((sum, value) => sum + value, 0) / values.length) : null);
@@ -409,6 +517,39 @@ export function computeTrajectory(current: Run, history: Run[], changedFiles: Ch
   const dates = compared.map((module) => module.baselineDate).filter((date): date is string => Boolean(date)).sort();
   const sum = (pick: (module: ModuleTrend) => number, list = sections) => list.reduce((total, module) => total + pick(module), 0);
   const meta = current.meta;
+  for (const module of modules) module.history = healthHistoryOf(new Set([module.key]), [...earlier, current]);
+  const baseRun = earlier.find((run) => run.meta.date === dates.at(-1));
+  const files = (platform: "android" | "ios") =>
+    noCodeChange ? 0 : baseRun ? (changedFiles(baseRun.meta[platform]?.commit, meta[platform]?.commit, platform)?.size ?? null) : null;
+  const counts = new Map<string, { open: number; big: number }>();
+  for (const module of current.summary.modules.filter((entry) => !entry.miscellaneous && scored(entry))) {
+    for (const item of itemsOf(module)) {
+      for (const file of item.files) {
+        const entry = counts.get(file) ?? { open: 0, big: 0 };
+        entry.open++;
+        if (item.big) entry.big++;
+        counts.set(file, entry);
+      }
+    }
+  }
+  const hotspots = [...counts.entries()]
+    .map(([file, entry]) => ({ file, platform: platformOf(file), ...entry }))
+    .sort((a, b) => b.big - a.big || b.open - a.open || a.file.localeCompare(b.file))
+    .slice(0, 8);
+  const mix: Record<string, { before: number; now: number }> = {};
+  for (const module of compared) {
+    for (const [type, value] of Object.entries(module.mix)) {
+      const entry = (mix[type] ??= { before: 0, now: 0 });
+      entry.before += value.before;
+      entry.now += value.now;
+    }
+  }
+  const rank: Record<string, number> = { Critical: 0, High: 1, Medium: 2, Low: 3, Info: 4 };
+  const longestOpen = compared
+    .flatMap((module) => module.problems.stillOpen)
+    .filter((row) => row.checks > 1)
+    .sort((a, b) => b.checks - a.checks || a.since.localeCompare(b.since) || (rank[a.severity] ?? 9) - (rank[b.severity] ?? 9))
+    .slice(0, 6);
   return {
     version: 1,
     app: meta.app ?? "",
@@ -437,6 +578,14 @@ export function computeTrajectory(current: Run, history: Run[], changedFiles: Ch
     bigOpen: firstCheck ? sum((module) => module.bigOpen, modules) : sum((module) => module.bigOpen, compared),
     bigOpenBefore: sum((module) => module.bigOpenBefore, compared),
     modules,
+    codeChanges: { android: files("android"), ios: files("ios") },
+    hotspots,
+    mix,
+    longestOpen,
+    healthHistory: healthHistoryOf(
+      new Set(current.summary.modules.filter((module) => !module.miscellaneous && module.key !== SECURITY_MODULE_KEY).map((module) => module.key)),
+      [...earlier, current],
+    ),
     wholeApp: meta.scope === "modules" ? wholeAppSince(current, earlier) : null,
   };
 }

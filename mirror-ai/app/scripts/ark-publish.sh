@@ -91,6 +91,21 @@ WHO="$(json "$RUN_JSON" generatedBy)"
 export GIT_AUTHOR_NAME="$WHO" GIT_COMMITTER_NAME="$WHO"
 export GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL:-mirror-ai@noreply.local}" GIT_COMMITTER_EMAIL="${GIT_COMMITTER_EMAIL:-${GIT_AUTHOR_EMAIL:-mirror-ai@noreply.local}}"
 
+# The trend against earlier checks of this app (reports/<app>/* on the branch): trajectory.json +
+# trend-report.html in the run folder, copied to the artifacts for the notify stage. Never fails the publish.
+trend_report() {
+  local dest="$1" ws="${MIRROR_AI_WORKSPACE:-${ARK_WORKSPACE:-${ARK_WORKSPACE_NAME:-}}}"
+  if [ -z "$ws" ] && [ -n "${WORKSPACE_ROOT:-}" ]; then
+    ws="$(basename "$(dirname "$WORKSPACE_ROOT")")"
+    case "$ws" in ""|/|.|workspace|workspaces|tmp|home|root) ws="" ;; esac
+  fi
+  node --experimental-strip-types "$APP/src/trajectory.ts" --current "$dest" --history "reports/$APP_ID" --workspace "$ws" \
+      --android-repo "${MIRROR_AI_ANDROID_PATH:-}" --ios-repo "${MIRROR_AI_IOS_PATH:-}" \
+      --modules-index "$ART/modules-index.json" --out "$dest/trajectory.json" >&2 \
+    && node --experimental-strip-types "$APP/src/trend-report.ts" "$dest/trajectory.json" --out "$dest/trend-report.html" \
+    && cp "$dest/trajectory.json" "$dest/trend-report.html" "$ART/"
+}
+
 # One attempt: start from the branch tip, commit the run folder, then rebuild the
 # indexes with links pinned to that commit (?at=<branch> keeps the branch view).
 publish_once() {
@@ -118,6 +133,15 @@ publish_once() {
     [ -f "$ART/$f" ] && cp "$ART/$f" "$DEST/$f"
   done
   cp "$RUN_JSON" "$DEST/run.json"
+  # A retry (push rejected) reuses the trend from the first attempt.
+  if [ -f "$ART/trajectory.json" ] && [ -f "$ART/trend-report.html" ] && [ -n "${TREND_DONE:-}" ]; then
+    cp "$ART/trajectory.json" "$ART/trend-report.html" "$DEST/"
+  elif trend_report "$DEST"; then
+    TREND_DONE=1
+  else
+    rm -f "$DEST/trajectory.json" "$DEST/trend-report.html"
+    echo "ark-publish: trend report not written; publishing without it" >&2
+  fi
   git add "$DEST"
   if git diff --cached --quiet; then
     echo "ark-publish: nothing new to commit for $DEST" >&2

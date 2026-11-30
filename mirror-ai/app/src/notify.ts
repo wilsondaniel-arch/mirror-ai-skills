@@ -27,6 +27,7 @@ export async function main(argv: string[]): Promise<number> {
   if (existsSync(publishFile)) {
     const publish = JSON.parse(readFileSync(publishFile, "utf8")) as { reportUrl?: string };
     if (publish.reportUrl) trajectory.reportUrl = publish.reportUrl;
+    if (publish.reportUrl?.includes("/parity-report.html") && existsSync(path.join(dir, "trend-report.html"))) trajectory.trendUrl = publish.reportUrl.replace("/parity-report.html", "/trend-report.html");
   }
   const email = renderEmail(trajectory);
   writeFileSync(path.join(dir, "trend-email.html"), email.html);

@@ -84,7 +84,7 @@ test("a finding fixed earlier and back again counts as came back", () => {
 test("matching survives a renumbered row with the same files and wording", () => {
   const a = finding("BL-01", "Medium", ["a.kt", "b.kt"], "Timeout unit parsing");
   const b = { ...finding("BL-07", "Medium", ["a.kt", "b.kt", "c.kt"], "Timeout unit parsing differs"), fingerprint: "other" };
-  const items = (f: Finding) => [{ module: "m", kind: f.kind, area: f.area, files: f.files, fingerprint: f.fingerprint, weight: f.weight, big: false, serious: false }];
+  const items = (f: Finding) => [{ module: "m", id: f.id, severity: f.severity, kind: f.kind, area: f.area, files: f.files, fingerprint: f.fingerprint, weight: f.weight, big: false, serious: false }];
   const { pairs } = matchItems(items(a), items(b));
   assert.equal(pairs.length, 1);
 });

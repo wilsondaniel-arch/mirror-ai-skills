@@ -226,6 +226,7 @@ export function renderEmail(trajectory: Trajectory): Email {
   // ---- links
   const links: { label: string; href: string }[] = [];
   if (trajectory.reportUrl) links.push({ label: "See full report", href: trajectory.reportUrl });
+  if (trajectory.trendUrl) links.push({ label: "See trend report", href: trajectory.trendUrl });
   if (trajectory.jiraKey) links.push({ label: `Jira: ${trajectory.jiraKey}`, href: trajectory.jiraUrl ?? "" });
 
   // ---- plain text
