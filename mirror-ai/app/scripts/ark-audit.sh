@@ -51,7 +51,7 @@ checkout() {
   [ -d "$repo/.git" ] || { echo "note: $repo is not a git checkout; using it as it is" >&2; return 0; }
   git -C "$repo" fetch --quiet origin "$branch" 2>/dev/null || true
   git -C "$repo" checkout --quiet "$branch" 2>/dev/null || git -C "$repo" checkout --quiet -B "$branch" "origin/$branch"
-  echo "$(basename "$repo"): $(git -C "$repo" rev-parse --abbrev-ref HEAD) @ $(git -C "$repo" rev-parse --short HEAD)" >&2
+  echo "$(basename "$repo"): $(git -C "$repo" rev-parse --abbrev-ref HEAD)" >&2
 }
 checkout "$ANDROID" "${MIRROR_AI_ANDROID_BRANCH:-${MIRROR_AI_BRANCH:-}}"
 checkout "$IOS" "${MIRROR_AI_IOS_BRANCH:-${MIRROR_AI_BRANCH:-}}"

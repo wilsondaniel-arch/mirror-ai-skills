@@ -13,6 +13,7 @@ import { miscellaneousDef } from "./misc-scope.ts";
 import { SECURITY_MODULE_ID, SECURITY_MODULE_LABEL, securityBaselineDef, securityEnabled } from "./security-scope.ts";
 import { MISC_MODULE_ID } from "./types.ts";
 import { listSavedReports, reportsDir } from "./report-store.ts";
+import { scrubCommits } from "./no-commit.ts";
 
 const projectRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 loadProjectEnv(projectRoot);
@@ -164,7 +165,7 @@ export async function main(argv: string[]): Promise<number> {
     mode: "module",
     refresh: argv.includes("--refresh"),
   });
-  const markdown = audit.markdown;
+  const markdown = scrubCommits(audit.markdown);
   for (const module of audit.modules) {
     if (module.cached) note(`${module.label}: reused the report saved ${module.at?.slice(0, 16).replace("T", " ")}`);
   }

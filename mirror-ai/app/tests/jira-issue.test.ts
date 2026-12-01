@@ -22,7 +22,9 @@ test("issue says what was audited, where, and links the report", () => {
   const { fields } = buildJiraIssue(summary, run, { project: "TER" });
   const s = JSON.stringify(fields);
   assert.match(String(fields.summary), /^\[superapp-caribbean\] Mirror AI — whole-project parity audit \(2 modules\) @ caribbean\/feature\/dev \(2026-11-13\)$/);
-  for (const needle of ["Whole project", "caribbean/feature/dev", "5645efb", "162a5ff", "s-pk1ncqo7nw", "High 2 (2 confirmed)", "Topup BL-01", "https://example/parity-report.html", "\"type\":\"table\""]) assert.ok(s.includes(needle), needle);
+  // The branch is shown, the audited commits never are.
+  for (const needle of ["5645efb", "162a5ff"]) assert.ok(!s.includes(needle), `commit ${needle} must not be shown`);
+  for (const needle of ["Whole project", "caribbean/feature/dev", "s-pk1ncqo7nw", "High 2 (2 confirmed)", "Topup BL-01", "https://example/parity-report.html", "\"type\":\"table\""]) assert.ok(s.includes(needle), needle);
   assert.deepEqual((fields.project as { key: string }).key, "TER");
 });
 

@@ -410,7 +410,7 @@ function featureBrief(request: AuditRequest, def: ModuleDef, row: ModuleRow | nu
     ];
     for (const [platform, root] of [["Android", request.androidPath], ["iOS", request.iosPath]]) {
       const { branch, commit } = checkoutInfo(root);
-      if (commit) lines.push(`- ${platform} checkout: branch \`${branch || "detached"}\` @ \`${commit}\`.`);
+      if (commit) lines.push(`- ${platform} checkout: branch \`${branch || "detached"}\`.`);
     }
     return lines.join("\n");
   }
@@ -425,7 +425,7 @@ function featureBrief(request: AuditRequest, def: ModuleDef, row: ModuleRow | nu
     ];
     for (const [platform, root] of [["Android", request.androidPath], ["iOS", request.iosPath]]) {
       const { branch, commit } = checkoutInfo(root);
-      if (commit) lines.push(`- ${platform} checkout: branch \`${branch || "detached"}\` @ \`${commit}\`.`);
+      if (commit) lines.push(`- ${platform} checkout: branch \`${branch || "detached"}\`.`);
     }
     lines.push(`- Android files (${def.files.android.length}):`, ...list(def.files.android));
     lines.push(`- iOS files (${def.files.ios.length}):`, ...list(def.files.ios));
@@ -434,7 +434,7 @@ function featureBrief(request: AuditRequest, def: ModuleDef, row: ModuleRow | nu
   const lines = [`Audit this module: **${def.label}** (enum constant \`${def.id.toUpperCase()}\`).`, ""];
   for (const [platform, root] of [["Android", request.androidPath], ["iOS", request.iosPath]]) {
     const { branch, commit } = checkoutInfo(root);
-    if (commit) lines.push(`- ${platform} checkout: branch \`${branch || "detached"}\` @ \`${commit}\`.`);
+    if (commit) lines.push(`- ${platform} checkout: branch \`${branch || "detached"}\`.`);
   }
   if (row?.android) {
     lines.push(`- Android declares it as \`${row.android.enumName}.${row.android.caseName}\` in \`${row.android.file}:${row.android.line}\`.`);

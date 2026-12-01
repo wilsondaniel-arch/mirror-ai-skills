@@ -14,6 +14,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { markdownToHtml } from "./markdown-html.ts";
 import { branchLabel } from "./branch-label.ts";
+import { scrubCommits } from "./no-commit.ts";
 
 const projectRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 
@@ -838,7 +839,8 @@ export const REPORT_EXTRA_CSS = `
   @media print { .site-header,.nav-tabs { position: static; } .section { display: block !important; page-break-before: always; } .diff-body { display: block !important; } .modules,.hc-filter-row,.sev-bar { display: none; } }
 `;
 
-export function renderReportUi(markdown: string, opts: { title?: string; meta?: RunMeta } = {}): { html: string; md: string } {
+export function renderReportUi(input: string, opts: { title?: string; meta?: RunMeta } = {}): { html: string; md: string } {
+  const markdown = scrubCommits(input);
   const { preamble, modules } = parseReport(markdown);
   const views = modules.map(buildView);
   const meta = opts.meta ?? {};
@@ -911,7 +913,7 @@ export function renderReportUi(markdown: string, opts: { title?: string; meta?: 
 
   const css = readFileSync(path.join(projectRoot, "public/report-ui.css"), "utf8");
   const extraCss = REPORT_EXTRA_CSS;
-  const metaLine = [meta.market, branchLabel(metaBranch(meta)), meta.android ? `android @ ${meta.android}` : "", meta.ios ? `ios @ ${meta.ios}` : "", meta.date].filter(Boolean).join(" · ");
+  const metaLine = [meta.market, branchLabel(metaBranch(meta)), meta.date].filter(Boolean).join(" · ");
   const first = views[0]?.mod.key ?? "";
   const script = `
 const MODS = ${JSON.stringify(cfg)};

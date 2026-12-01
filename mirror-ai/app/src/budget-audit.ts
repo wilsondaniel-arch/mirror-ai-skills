@@ -703,7 +703,7 @@ function moduleBrief(request: AuditRequest, def: ModuleDef, row: ModuleRow | nul
   const lines = [`Module: **${def.label}** (enum constant \`${def.id.toUpperCase()}\`).`];
   for (const [platform, root] of [["Android", request.androidPath], ["iOS", request.iosPath]] as const) {
     const { branch, commit } = checkoutInfo(root);
-    if (commit) lines.push(`- ${platform} checkout: branch \`${branch || "detached"}\` @ \`${commit}\`.`);
+    if (commit) lines.push(`- ${platform} checkout: branch \`${branch || "detached"}\`.`);
   }
   lines.push(
     row?.android
@@ -724,7 +724,7 @@ function securityBrief(request: AuditRequest, def: ModuleDef): string {
   const lines = securityBriefLines(def);
   for (const [platform, root] of [["Android", request.androidPath], ["iOS", request.iosPath]] as const) {
     const { branch, commit } = checkoutInfo(root);
-    if (commit) lines.splice(1, 0, `- ${platform} checkout: branch \`${branch || "detached"}\` @ \`${commit}\`.`);
+    if (commit) lines.splice(1, 0, `- ${platform} checkout: branch \`${branch || "detached"}\`.`);
   }
   return lines.join("\n");
 }
@@ -738,7 +738,7 @@ function miscBrief(request: AuditRequest, def: ModuleDef): string {
   ];
   for (const [platform, root] of [["Android", request.androidPath], ["iOS", request.iosPath]] as const) {
     const { branch, commit } = checkoutInfo(root);
-    if (commit) lines.push(`- ${platform} checkout: branch \`${branch || "detached"}\` @ \`${commit}\`.`);
+    if (commit) lines.push(`- ${platform} checkout: branch \`${branch || "detached"}\`.`);
   }
   lines.push(`- Files: ${def.files?.android.length ?? 0} Android, ${def.files?.ios.length ?? 0} iOS.`);
   return lines.join("\n");

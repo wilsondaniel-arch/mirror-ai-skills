@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { readSources } from "./scan.ts";
+import { scrubCommits } from "./no-commit.ts";
 
 /** Named as the user asked for it; the space is deliberate. */
 export const REPORTS_DIR = "generated reports";
@@ -95,7 +96,7 @@ export function saveReport(identity: ReportIdentity, markdown: string, durationM
     createdAt: new Date().toISOString(),
     durationMs,
   };
-  writeFileSync(file.markdown, `${markdown}\n`);
+  writeFileSync(file.markdown, `${scrubCommits(markdown)}\n`);
   writeFileSync(file.meta, `${JSON.stringify(meta, null, 2)}\n`);
   return file.markdown;
 }

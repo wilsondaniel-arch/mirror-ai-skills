@@ -172,6 +172,7 @@ sentence saying so instead of an empty table.
 
 ## Strict Constraints
 - Analysis only. Do not modify files, refactor code, create commits, or change configuration.
+- Name checkouts by branch only. Never write a commit hash (SHA) anywhere in the report.
 - Do not compare UI appearance, styling, layouts, or pixel-level differences in section 1. Which screens exist and which elements they contain belongs to a skill's section, not to this matrix.
 - Do not perform a line-by-line or syntax-level comparison.
 - Ignore harmless architectural, naming, and framework differences.

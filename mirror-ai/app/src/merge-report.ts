@@ -15,6 +15,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { markdownToHtml } from "./markdown-html.ts";
 import { findChrome, renderReportPdf, reportDocument } from "./pdf.ts";
 import { summarizeReport } from "./report-summary.ts";
+import { scrubCommits } from "./no-commit.ts";
 
 const projectRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const MODULE_HEADING = /^# Business logic audit — (.+?)\s*$/;
@@ -127,7 +128,7 @@ export async function main(argv: string[]): Promise<number> {
     return 1;
   }
   const merged = mergeReports(readFileSync(mdFile, "utf8"), readFileSync(redoneFile, "utf8"));
-  writeFileSync(mdFile, merged.markdown);
+  writeFileSync(mdFile, scrubCommits(merged.markdown));
   const pdfNote = await rerender(dir, merged.markdown);
   console.error(
     `Merged ${merged.replaced.length} redone module(s)${merged.replaced.length ? `: ${merged.replaced.join(", ")}` : ""}` +

@@ -46,8 +46,8 @@ citation. If a value is shorter than twelve characters, show only its kind
 Read these from the code, not from memory or another market's report:
 
 1. **Market and tenant** — from the tenant config in each repository.
-2. **Pinned commits** — from the module brief. Quote them in the meta table; do
-   not invent them.
+2. **Branches** — from the module brief. Quote them in the meta table; do not
+   invent them. Never write a commit hash anywhere.
 3. **Scope** — module or full market, as stated in the scope note. Some domains
    are app-wide (pinning, backup rules, hardening). Mark those `App-wide` in the
    findings table and report them once, not once per module.
@@ -75,7 +75,7 @@ module audit gets this section in two places, and they must not overlap:
 
 ## Discovery (mandatory before any table)
 
-Outcome-based discovery at the pinned commits. Do not assume file names; each
+Outcome-based discovery in the checkouts. Do not assume file names; each
 repository wires security differently. The names below are examples only.
 
 For **each platform**, find and name the file for:
@@ -169,8 +169,8 @@ checkouts, and that anything needing a running app or a server is listed under
 |---|---|
 | **Market** | market and tenant, from code |
 | **Scope** | module or full market, from the scope note |
-| **Android** | branch @ short commit |
-| **iOS** | branch @ short commit |
+| **Android** | branch |
+| **iOS** | branch |
 | **Network layer** | Android file · iOS file |
 | **Storage layer** | Android file · iOS file |
 | **Crypto layer** | Android file · iOS file |

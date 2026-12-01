@@ -25,8 +25,8 @@ Read it from the code, not from memory or another market's report:
 
 1. **Market and tenant** — from the tenant config in each repository
    (`Tenants.kt`, flavor `buildConfigField`, `TenantConfig`, …).
-2. **Pinned commits** — the module brief gives each checkout's branch and
-   commit. Quote them in the meta table; do not invent them.
+2. **Branches** — the module brief gives each checkout's branch. Quote it in
+   the meta table; do not invent it. Never write a commit hash anywhere.
 3. **Base URL and BFF prefix** — read each platform's config. Android: typically
    `build.gradle.kts` `BASE_URL`, `Tenants.kt`, flavor `buildConfigField`,
    `NetworkModule`. iOS: `NetworkConstants.swift`, `*.xcconfig`
@@ -35,7 +35,7 @@ Read it from the code, not from memory or another market's report:
 
 ## Discovery (mandatory before any table)
 
-Outcome-based discovery at the pinned commits. **Do not** assume `@Header`,
+Outcome-based discovery in the checkouts. **Do not** assume `@Header`,
 `*Request.kt`, `*Request.swift`, `HTTPHeaders.swift` or any Jamaica file name —
 each repository wires HTTP differently. Those names are examples only.
 
@@ -131,8 +131,8 @@ table row has as many cells as its header — dropping **Android extra** or
 | | |
 |---|---|
 | **Market** | market and tenant, from code |
-| **Android** | branch @ short commit |
-| **iOS** | branch @ short commit |
+| **Android** | branch |
+| **iOS** | branch |
 | **BFF prefix** | discovered prefix |
 | **Method** | POST JSON, unless the code shows otherwise |
 | **Hosts** | `same`, or `drift` and how |

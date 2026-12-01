@@ -48,7 +48,6 @@ const table = (head: string[], rows: (Node | string)[][]): Node => ({
   content: [{ type: "tableRow", content: head.map((h) => cell([h], true)) }, ...rows.map((r) => ({ type: "tableRow", content: r.map((c) => cell([c])) }))],
 });
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
-const short = (sha?: string) => (sha ? sha.slice(0, 7) : "unknown");
 
 export function buildJiraIssue(summary: Summary, run: RunMeta, opts: { project?: string; top?: number } = {}): { fields: Node } {
   const market = run.market || run.app || "unknown-market";
@@ -75,8 +74,8 @@ export function buildJiraIssue(summary: Summary, run: RunMeta, opts: { project?:
       [bold("Market / app: "), `${market}${run.app && run.app !== market ? ` (${run.app})` : ""}`],
       [bold("Scope: "), cut(scopeText, 400)],
       [bold("Branch: "), code(branch)],
-      [bold("Android: "), code(run.android?.branch || run.branch || "unknown"), " @ ", code(short(run.android?.commit))],
-      [bold("iOS: "), code(run.ios?.branch || run.branch || "unknown"), " @ ", code(short(run.ios?.commit))],
+      [bold("Android: "), code(run.android?.branch || run.branch || "unknown")],
+      [bold("iOS: "), code(run.ios?.branch || run.branch || "unknown")],
       [bold("Ark session: "), run.sessionId ? code(run.sessionId) : "n/a", " · flow ", code("telco-apps-mirror-audit")],
       [bold("Date: "), date],
     ]),
