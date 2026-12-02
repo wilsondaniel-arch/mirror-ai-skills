@@ -80,8 +80,9 @@ test("modules render as one dropdown (trigger + flyout), not a scrolling row", (
   assert.match(html, /<button type="button" class="mod-dd-btn" id="mod-dd-btn" aria-haspopup="true" aria-expanded="false"/);
   assert.match(html, /<div class="mod-dd-panel" id="mod-dd-panel" hidden>/);
   assert.match(html, /Modules · 2/);
-  // Every module is an item in the flyout, and picking one routes and closes it.
-  assert.equal((html.match(/class="mod-tile"/g) ?? []).length, 2);
+  // Every module is an item in the flyout (plus All modules first), and picking one routes and closes it.
+  assert.equal((html.match(/class="mod-tile"/g) ?? []).length, 3);
+  assert.match(html, /onclick="pickModule\('overview'\)"><span class="mod-name">All modules<\/span>/);
   assert.match(html, /onclick="pickModule\('alpha'\)"/);
   assert.match(html, /function closeModMenu/);
   assert.match(html, /e\.key === 'Escape'/);
@@ -135,4 +136,19 @@ test("the ticket is read from jira-summary.md when run.json has none (publish re
   assert.match(html, /href="https:\/\/mypaytm\.atlassian\.net\/browse\/TER-2198"/);
   assert.match(html, /lla_panama_android\/branch\/bug\/TER-2187-ai-api-scanning/);
   assert.match(html, />16 Nov 2026</);
+});
+
+test("the first page lists every module with its section counts and links to the module page", () => {
+  const md = [
+    "# Business logic audit — Alpha", "", "### 1. Business Logic Difference Matrix", "",
+    "| ID | Area | Android | iOS | Impact | Severity | Confidence |", "|---|---|---|---|---|---|---|",
+    "| BL-01 | A | a | b | c | High | Confirmed |", "| BL-02 | B | a | b | c | Low | Confirmed |", "",
+    "# Business logic audit — Beta", "", "### 1. Business Logic Difference Matrix", "", "None.",
+  ].join("\n");
+  const { html } = renderReportUi(md);
+  assert.match(html, /<section id="sec-overview" class="section">/);
+  assert.match(html, /<a class="ov-row" href="#alpha"[^>]*><span class="ov-name">Alpha<\/span><span class="ov-cell"><span class="ov-label">Business Logic<\/span><span class="ov-count hot">2<\/span><span class="ov-hot">1 high<\/span>/);
+  assert.match(html, /<a class="ov-row" href="#beta"/);
+  assert.match(html, /if \(!h \|\| h === 'overview'\) \{ showOverview\(\); return; \}/);
+  assert.doesNotMatch(html, /<h1 id="hero-title">[^<]*\.<\/h1>/);
 });

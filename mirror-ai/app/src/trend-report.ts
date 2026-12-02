@@ -365,7 +365,8 @@ function route() {
   document.querySelectorAll('.tab-btn').forEach(b => { const on = b.dataset.key === tab; b.classList.toggle('active', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   document.querySelectorAll('.section').forEach(s => s.classList.toggle('active', s.id === 'sec-' + tab));
 }
-window.addEventListener('hashchange', route);
+// Opening another tab starts at the top of the page, not at the old scroll position.
+window.addEventListener('hashchange', () => { route(); window.scrollTo({ top: 0, left: 0, behavior: 'instant' }); });
 route();
 `;
   return `<!DOCTYPE html>

@@ -780,6 +780,55 @@ function secSection(v: ModuleView): { html: string; critical: number; high: numb
 
 // ─────────────────────────── document ───────────────────────────
 
+/** The All modules view: totals, then one clickable row per module with its section counts. */
+function overviewSection(title: string, rows: { k: string; name: string; bl: number | null; blHot: number; api: number | null; hc: number | null; sec: number | null; secHot: number }[]): string {
+  const total = (pick: (r: (typeof rows)[number]) => number | null) => rows.reduce((sum, r) => sum + (pick(r) ?? 0), 0);
+  const blHigh = total((r) => r.blHot);
+  const secHot = total((r) => r.secHot);
+  const stats = `<div class="stat-bar ov-stats">${[
+    stat("Modules", rows.length, "audited in this report"),
+    stat("Business Logic", total((r) => r.bl), blHigh ? `${blHigh} high severity` : "no high severity"),
+    stat("API Contract", total((r) => r.api), "endpoints that drift"),
+    stat("Hard-coded Strings", total((r) => r.hc), "labels not localised"),
+    stat("Security", total((r) => r.sec), secHot ? `${secHot} critical / high` : "no critical / high"),
+  ].join("")}</div>`;
+  const cell = (label: string, value: number | null, hot: number) =>
+    `<span class="ov-cell"><span class="ov-label">${esc(label)}</span>${value === null ? `<span class="ov-count none">—</span>` : `<span class="ov-count${value === 0 ? " zero" : ""}${hot ? " hot" : ""}">${value}</span>${hot ? `<span class="ov-hot">${hot} high</span>` : ""}`}</span>`;
+  const list = rows
+    .map(
+      (r) =>
+        `<a class="ov-row" href="#${esc(r.k)}" aria-label="${esc(`Open ${r.name}`)}"><span class="ov-name">${esc(r.name)}</span>${cell("Business Logic", r.bl, r.blHot)}${cell("API Contract", r.api, 0)}${cell("Hard-coded Strings", r.hc, 0)}${cell("Security", r.sec, r.secHot)}<span class="ov-go" aria-hidden="true">›</span></a>`,
+    )
+    .join("");
+  return `<section id="sec-overview" class="section">${stats}${secHead("All modules")}<div class="ov-head" aria-hidden="true"><span>Module</span><span>Business Logic</span><span>API Contract</span><span>Hard-coded Strings</span><span>Security</span><span></span></div><div class="ov-list">${list}</div></section>`;
+}
+
+const OVERVIEW_CSS = `
+  .ov-stats { grid-template-columns: repeat(5, 1fr); }
+  @media (max-width: 1000px) { .ov-stats { grid-template-columns: repeat(3, 1fr); } }
+  @media (max-width: 640px) { .ov-stats { grid-template-columns: 1fr 1fr; } }
+  .ov-head, .ov-row { display: grid; grid-template-columns: minmax(180px, 1.6fr) repeat(4, minmax(110px, 1fr)) 24px; align-items: center; gap: 12px; }
+  .ov-head { padding: 0 24px 10px; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--text-tertiary); }
+  .ov-list { display: grid; gap: 10px; }
+  .ov-row { padding: 18px 24px; border-radius: 18px; background: #F6FAFD; color: var(--text-primary); text-decoration: none; box-shadow: 0 2px 4px rgba(10,25,49,0.04), 0 12px 32px rgba(10,25,49,0.07); transition: transform .15s ease, box-shadow .15s ease; }
+  .ov-row:hover { transform: translateY(-1px); box-shadow: 0 4px 8px rgba(10,25,49,0.06), 0 16px 36px rgba(10,25,49,0.10); }
+  .ov-row:focus-visible { outline: 2px solid var(--paytm); outline-offset: 2px; }
+  .ov-name { font-size: 17px; font-weight: 600; }
+  .ov-cell { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .ov-label { display: none; font-size: 12px; color: var(--text-tertiary); width: 100%; }
+  .ov-count { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .ov-count.zero, .ov-count.none { color: var(--text-tertiary); font-weight: 500; }
+  .ov-hot { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: 2px 8px; border-radius: 980px; background: #0A1931; color: #F6FAFD; }
+  .ov-go { font-size: 22px; color: var(--text-tertiary); text-align: right; }
+  @media (max-width: 900px) {
+    .ov-head { display: none; }
+    .ov-row { grid-template-columns: 1fr 1fr; gap: 12px 16px; padding: 16px 18px; }
+    .ov-name { grid-column: 1 / -1; }
+    .ov-label { display: block; }
+    .ov-go { display: none; }
+  }
+`;
+
 /** Styles the report page adds on top of public/report-ui.css (header meta, prose, …); shared with the trend report. */
 export const REPORT_EXTRA_CSS = `
   .md-prose { font-size: 14px; line-height: 1.65; color: var(--text-secondary); }
@@ -853,6 +902,7 @@ export function renderReportUi(input: string, opts: { title?: string; meta?: Run
   const sections: string[] = [];
   const cfg: Record<string, unknown> = {};
   const hcData: Record<string, HcRow[]> = {};
+  const overviewRows: { k: string; name: string; bl: number | null; blHot: number; api: number | null; hc: number | null; sec: number | null; secHot: number }[] = [];
 
   for (const v of views) {
     const k = v.mod.key;
@@ -880,12 +930,15 @@ export function renderReportUi(input: string, opts: { title?: string; meta?: Run
       sections.push(a.html);
     }
     let secTotal = 0;
+    let secHot = 0;
     if (v.sec) {
       const sx = secSection(v);
       secTotal = sx.total;
+      secHot = sx.critical + sx.high;
       tabs.push({ key: "sec", label: "Security", count: String(sx.total), hot: sx.critical + sx.high > 0 });
       sections.push(sx.html);
     }
+    overviewRows.push({ k, name: v.mod.name, bl: v.bl ? blRows.length : null, blHot: high, api: v.api ? drift : null, hc: v.hc ? v.hc.rows.length : null, sec: v.sec ? secTotal : null, secHot });
     const sum = [`${blRows.length} BL diff${blRows.length === 1 ? "" : "s"}`, v.ui ? `${v.ui.pairs.length} UI pair${v.ui.pairs.length === 1 ? "" : "s"}` : "", v.hc ? `${v.hc.rows.length} strings` : "", v.api ? `${drift} API drift` : "", v.sec ? `${secTotal} security` : ""].filter(Boolean).join(" · ");
     tiles.push(
       `<button class="mod-tile" data-module="${k}" title="${esc(sum)}" aria-label="${esc(`${v.mod.name}: ${sum}`)}" onclick="pickModule('${k}')"><span class="mod-name">${esc(v.mod.name)}</span><span class="mod-status">${v.bl || !v.sec ? blRows.length : secTotal}</span></button>`,
@@ -912,13 +965,15 @@ export function renderReportUi(input: string, opts: { title?: string; meta?: Run
   }
 
   const css = readFileSync(path.join(projectRoot, "public/report-ui.css"), "utf8");
-  const extraCss = REPORT_EXTRA_CSS;
+  const extraCss = REPORT_EXTRA_CSS + OVERVIEW_CSS;
+  const overview = overviewSection(title, overviewRows);
   const metaLine = [meta.market, branchLabel(metaBranch(meta)), meta.date].filter(Boolean).join(" · ");
   const first = views[0]?.mod.key ?? "";
   const script = `
 const MODS = ${JSON.stringify(cfg)};
 const HC = ${JSON.stringify(hcData).replace(/</g, "\\u003c")};
 const DEFAULT = ${JSON.stringify(first)};
+const OVERVIEW = { title: ${JSON.stringify(title)}, brand: ${JSON.stringify(title)}, s: ${JSON.stringify(sprint)} };
 const esc = v => String(v ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 function toggleCard(id) { const c = document.getElementById(id); const open = c.classList.toggle('open'); c.querySelector('.diff-card-head').setAttribute('aria-expanded', open); }
 function buildSeverityFilters() {
@@ -949,8 +1004,18 @@ function renderHC(mod) {
 }
 function hcFilter(mod, f, btn) { (hcState[mod] || (hcState[mod] = { f: 'all', q: '' })).f = f; btn.parentElement.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active-filter', 'android-filter')); btn.classList.add('active-filter'); if (f === 'android') btn.classList.add('android-filter'); renderHC(mod); }
 function hcSearch(mod, q) { (hcState[mod] || (hcState[mod] = { f: 'all', q: '' })).q = q.trim().toLowerCase(); renderHC(mod); }
+function showOverview() {
+  document.querySelectorAll('.mod-tile').forEach(t => { const on = t.dataset.module === 'overview'; t.classList.toggle('active', on); if (on) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current'); });
+  document.querySelector('.nav-tabs').hidden = true;
+  document.querySelectorAll('.section').forEach(x => x.classList.toggle('active', x.id === 'sec-overview'));
+  document.getElementById('hero-title').textContent = OVERVIEW.title;
+  document.getElementById('hb-text').textContent = OVERVIEW.brand;
+  const hm = document.getElementById('hm-s'); if (hm) hm.textContent = OVERVIEW.s;
+  document.title = OVERVIEW.title + ' · Android vs iOS';
+}
 function route() {
   const h = location.hash.slice(1); let mod = DEFAULT, tab = null;
+  if (!h || h === 'overview') { showOverview(); return; }
   if (h) { const m = Object.keys(MODS).sort((a, b) => b.length - a.length).find(k => h === k || h.startsWith(k + '-')); if (m) { mod = m; tab = h.slice(m.length + 1); } }
   const cfg = MODS[mod]; if (!cfg) return;
   if (!cfg.tabs.includes(tab)) tab = cfg.tabs[0] || null;
@@ -1000,7 +1065,8 @@ document.addEventListener('keydown', e => {
     e.preventDefault(); items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
   }
 });
-window.addEventListener('hashchange', () => { route(); syncModTrigger(); });
+// Opening another module or tab starts at the top of the page, not at the old scroll position.
+window.addEventListener('hashchange', () => { route(); syncModTrigger(); window.scrollTo({ top: 0, left: 0, behavior: 'instant' }); });
 route();
 syncModTrigger();
 `;
@@ -1028,17 +1094,18 @@ ${extraCss}
   </div>
 </header>
 <section class="hero">
-  <h1 id="hero-title">${esc(title)}.</h1>
+  <h1 id="hero-title">${esc(title)}</h1>
 </section>
 <section class="modules" aria-label="Audit modules"><div class="mod-dd" id="mod-dd">
 <button type="button" class="mod-dd-btn" id="mod-dd-btn" aria-haspopup="true" aria-expanded="false" aria-controls="mod-dd-panel" onclick="toggleModMenu()"><span class="mod-dd-kicker">Module</span><span class="mod-dd-name" id="mod-dd-name"></span><span class="mod-dd-count" id="mod-dd-count"></span><svg class="mod-dd-chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-<div class="mod-dd-panel" id="mod-dd-panel" hidden><div class="mod-dd-eyebrow">Modules · ${tiles.length}</div><div class="modules-inner" role="list">${tiles.join("")}</div></div>
+<div class="mod-dd-panel" id="mod-dd-panel" hidden><div class="mod-dd-eyebrow">Modules · ${tiles.length}</div><div class="modules-inner" role="list"><button class="mod-tile" data-module="overview" aria-label="All modules" onclick="pickModule('overview')"><span class="mod-name">All modules</span><span class="mod-status">${tiles.length}</span></button>${tiles.join("")}</div></div>
 </div><div class="mod-dd-scrim" id="mod-dd-scrim" onclick="closeModMenu()" hidden></div></section>
 <nav class="nav-tabs" aria-label="Audit sections">
 ${navs.join("\n")}
 </nav>
 <main class="main" id="main-content" tabindex="-1">
 ${preamble.length ? "" : ""}
+${overview}
 ${sections.join("\n")}
 <section id="sec-empty" class="section"><div class="empty-state"><h2 id="empty-title">No audit yet</h2><p>This module has no Business Logic, UI Differences, Hard-coded Strings or API Contract section in the report.</p></div></section>
 </main>
