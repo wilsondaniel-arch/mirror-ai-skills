@@ -1004,7 +1004,11 @@ function renderHC(mod) {
 }
 function hcFilter(mod, f, btn) { (hcState[mod] || (hcState[mod] = { f: 'all', q: '' })).f = f; btn.parentElement.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active-filter', 'android-filter')); btn.classList.add('active-filter'); if (f === 'android') btn.classList.add('android-filter'); renderHC(mod); }
 function hcSearch(mod, q) { (hcState[mod] || (hcState[mod] = { f: 'all', q: '' })).q = q.trim().toLowerCase(); renderHC(mod); }
+// Moving to another page (the list, or another module) starts at the top; switching tabs inside a module keeps the position.
+let LAST_PAGE = null;
+function landOnPage(page) { if (LAST_PAGE !== null && LAST_PAGE !== page) window.scrollTo(0, 0); LAST_PAGE = page; }
 function showOverview() {
+  landOnPage('overview');
   document.querySelectorAll('.mod-tile').forEach(t => { const on = t.dataset.module === 'overview'; t.classList.toggle('active', on); if (on) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current'); });
   document.querySelector('.nav-tabs').hidden = true;
   document.querySelectorAll('.section').forEach(x => x.classList.toggle('active', x.id === 'sec-overview'));
@@ -1018,6 +1022,7 @@ function route() {
   if (!h || h === 'overview') { showOverview(); return; }
   if (h) { const m = Object.keys(MODS).sort((a, b) => b.length - a.length).find(k => h === k || h.startsWith(k + '-')); if (m) { mod = m; tab = h.slice(m.length + 1); } }
   const cfg = MODS[mod]; if (!cfg) return;
+  landOnPage(mod);
   if (!cfg.tabs.includes(tab)) tab = cfg.tabs[0] || null;
   document.querySelectorAll('.mod-tile').forEach(t => { const on = t.dataset.module === mod; t.classList.toggle('active', on); if (on) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current'); });
   document.querySelector('.nav-tabs').hidden = cfg.tabs.length < 2;

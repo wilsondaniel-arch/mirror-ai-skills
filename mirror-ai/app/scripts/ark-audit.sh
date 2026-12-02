@@ -20,6 +20,9 @@
 #                                      (override the path with MIRROR_AI_SCOPE_FILE)
 #   MIRROR_AI_SECURITY=1               add the opt-in security skill: a Security Analysis section per
 #                                      module and one App-wide Security section (off by default)
+#   MIRROR_AI_HARDCODED_COPY=off       leave out the hard-coded strings check (also: a line
+#                                      "no-hardcoded-strings" in audit-skills.txt, which the flow
+#                                      writes when its hardcoded_strings input is "no")
 #   <out_dir>/audit-skills.txt         read when MIRROR_AI_SECURITY is unset: a line "security" turns it
 #                                      on (an Ark flow writes it; override the path with MIRROR_AI_SKILLS_FILE)
 #   MIRROR_AI_RULES_REPO / _REF / _PATH   where the security pass reads its rules knowledge base
@@ -121,6 +124,10 @@ fi
 # Opt-in skills, the same way: a flow that wants the security section leaves
 # "security" in audit-skills.txt. Without the file nothing changes.
 SKILLS_FILE="${MIRROR_AI_SKILLS_FILE:-$OUT/audit-skills.txt}"
+# The hard-coded strings check is on unless the flow asked for it off (hardcoded_strings: no).
+if [ -z "${MIRROR_AI_HARDCODED_COPY:-}" ] && [ -f "$SKILLS_FILE" ] && grep -qi "^no-hardcoded-strings$" "$SKILLS_FILE"; then
+  export MIRROR_AI_HARDCODED_COPY=off
+fi
 if [ -z "${MIRROR_AI_SECURITY:-}" ] && [ -f "$SKILLS_FILE" ] && grep -qiw "security" "$SKILLS_FILE"; then
   export MIRROR_AI_SECURITY=1
 fi
@@ -180,6 +187,7 @@ LOG="$OUT/mirror-ai-run.log"
   echo "ios: $IOS"
   echo "selection: ${SELECT[*]}"
   echo "security skill: ${MIRROR_AI_SECURITY:-off}"
+  echo "hard-coded strings check: ${MIRROR_AI_HARDCODED_COPY:-on}"
 } > "$LOG"
 
 # The security pass maps every finding to a rule of the knowledge base in

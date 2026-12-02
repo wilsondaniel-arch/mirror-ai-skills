@@ -34,7 +34,7 @@ import {
   ensureCodegraphIndex,
   rankFilesForKeywords,
 } from "./codegraph.ts";
-import { auditModuleOnBudget, estimateBudgetAudit, type BudgetEstimate } from "./budget-audit.ts";
+import { auditModuleOnBudget, estimateBudgetAudit, hardcodedCopyEnabled, type BudgetEstimate } from "./budget-audit.ts";
 import { isSecurityDef, passesFor, SECURITY_SKILL, securityEnabled } from "./security-scope.ts";
 import { loadSecurityRules, securityRulesPrompt } from "./security-rules.ts";
 const MAX_FILES_PER_SIDE = 40;
@@ -363,7 +363,8 @@ function reportIdentity(request: AuditRequest, def: ModuleDef, pass: AuditPass, 
     moduleKey: def.id,
     label: pass.id === "logic" ? def.label : `${def.label} · ${pass.title}`,
     prompts: promptsFingerprint(`${pass.id}\u0000${spec}`),
-    runner,
+    // The hard-coded copy check off gives a different report: never reuse a section saved with it on.
+    runner: hardcodedCopyEnabled() ? runner : `${runner}+no-hardcoded-copy`,
     effort: identityEffort(runner, request),
     model: resolveAuditModel(runner, request),
   };

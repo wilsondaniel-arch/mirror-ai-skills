@@ -73,30 +73,57 @@ function isDisplayCopy(text: string): boolean {
   return true;
 }
 
+/** A file that only holds previews: a preview/ folder, or *Preview.kt / *Previews.swift. */
+export function isPreviewFile(relativePath: string): boolean {
+  return /(^|\/)previews?\//i.test(relativePath) || /Previews?\.(kt|java|swift)$/.test(relativePath);
+}
+
+/** A property holding preview or sample data: `val previewBill = …`, `static let preview = …`. */
+const PREVIEW_PROPERTY = /^(?:(?:public|private|internal|fileprivate|static|const|lazy|@\w+)\s+)*(?:val|var|let)\s+(?:preview|sample|mock|fake|dummy)\w*\b/i;
+
 export function findHardcodedCopy(platform: CopyHit["platform"], sources: RepoSource[], limit = 400): CopyHit[] {
   const patterns = platform === "iOS" ? SWIFT : KOTLIN;
   const hits: CopyHit[] = [];
   for (const source of sources) {
     if (platform === "iOS" ? !source.relativePath.endsWith(".swift") : !/\.(kt|java)$/.test(source.relativePath)) continue;
+    if (isPreviewFile(source.relativePath)) continue;
     const lines = source.text.split(/\r?\n/);
     // Preview code (@Preview functions, #Preview blocks, PreviewProvider types)
     // holds sample data, not what users see.
     let pendingPreview = false;
     let inPreview = false;
+    /** Indent of a preview/sample property whose initialiser is being skipped; -1 when none. */
+    let sampleIndent = -1;
+    /** Inside a preview class (PreviewParameterProvider, *Preview* class): every member is preview code. */
+    let previewClass = false;
     for (let index = 0; index < lines.length && hits.length < limit; index++) {
       const line = lines[index];
       const trimmed = line.trim();
-      if (/^@Preview\b/.test(trimmed)) pendingPreview = true;
+      // A preview/sample property: skip it and its indented continuation lines.
+      const indent = line.length - line.trimStart().length;
+      if (sampleIndent >= 0) {
+        if (trimmed === "" || indent > sampleIndent || /^[)\]}]/.test(trimmed)) continue;
+        sampleIndent = -1;
+      }
+      if (PREVIEW_PROPERTY.test(trimmed)) {
+        sampleIndent = indent;
+        continue;
+      }
+      // @Preview, and multipreview annotations: @PreviewLightDark, @PreviewScreenSizes, @DevicePreviews, …
+      if (/^@\w*Preview\w*/.test(trimmed)) pendingPreview = true;
       const fun = /\bfun\s+(?:<[^>]*>\s*)?(\w+)/.exec(trimmed);
       if (fun && platform === "Android") {
-        inPreview = pendingPreview || /Preview/.test(fun[1]);
+        if (indent === 0) previewClass = false; // a top-level function: the preview class has ended
+        inPreview = previewClass || pendingPreview || /Preview/.test(fun[1]);
         pendingPreview = false;
       }
       if (platform === "iOS") {
         if (/^#Preview\b/.test(trimmed) || /^(?:\w+\s+)*struct\s+\w*Preview\w*|:\s*PreviewProvider\b/.test(trimmed)) inPreview = true;
         else if (/^(?:(?:public|private|internal|fileprivate|final|open)\s+)*(struct|class|enum|extension|func|actor)\s/.test(line)) inPreview = false;
       } else if (/^(?:(?:public|private|internal|data|sealed|abstract|open)\s+)*(class|object|interface)\s/.test(line)) {
-        inPreview = false;
+        // A PreviewParameterProvider or a *Preview* class holds sample data too.
+        previewClass = /\b(class|object)\s+\w*Preview\w*|PreviewParameterProvider\b/.test(line);
+        inPreview = previewClass;
       }
       if (inPreview) continue;
       if (!trimmed.includes('"') || /^(\/\/|\*|\/\*|import\s|package\s)/.test(trimmed) || SKIP_LINE.test(line)) continue;

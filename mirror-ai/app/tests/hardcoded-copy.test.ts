@@ -54,3 +54,61 @@ test("the section joins the same literal on both platforms into one Both row", (
 test("the section says so when nothing is hard-coded", () => {
   assert.match(hardcodedCopySection([], []), /No hard-coded user-visible copy was found/);
 });
+
+test("strings in previews are never reported, on Android and iOS", () => {
+  const android = [
+    'package app.pay',
+    '@Composable fun PayScreen() {',
+    '  Text("Pay now")', // 3: real UI, reported
+    '}',
+    '@PreviewLightDark',
+    '@Composable private fun PayScreenLight() {',
+    '  Text("Preview only A")',
+    '}',
+    '@DevicePreviews',
+    '@Composable fun PayScreenDevices() { Text("Preview only B") }',
+    'class BillPreviewProvider : PreviewParameterProvider<String> {',
+    '  override val values = sequenceOf("Preview only C")',
+    '  fun label() = Text("Preview only D")',
+    '}',
+    'private val previewBill = Bill(',
+    '  title = "Preview only E",',
+    ')',
+    '@Composable fun Footer() { Text("Contact us") }', // 18: real UI, reported
+  ].join("\n");
+  const ios = [
+    'struct PayView: View {',
+    '  var body: some View { Text("Pay now") }', // 2: real UI, reported
+    '}',
+    'extension Bill {',
+    '  static let preview = Bill(',
+    '    title: "Preview only F"',
+    '  )',
+    '  var label: String { Text("Real label") }', // 8: real UI, reported
+    '}',
+    '#Preview {',
+    '  Text("Preview only G")',
+    '}',
+    'struct PayView_Previews: PreviewProvider {',
+    '  static var previews: some View { Text("Preview only H") }',
+    '}',
+  ].join("\n");
+  const a = findHardcodedCopy("Android", [{ relativePath: "feature/pay/PayScreen.kt", text: android } as never]);
+  const i = findHardcodedCopy("iOS", [{ relativePath: "Modules/Pay/PayView.swift", text: ios } as never]);
+  assert.deepEqual(a.map((hit) => `${hit.line}:${hit.text}`), ["3:Pay now", "18:Contact us"]);
+  assert.deepEqual(i.map((hit) => `${hit.line}:${hit.text}`), ["2:Pay now", "8:Real label"]);
+  // Whole preview files are skipped.
+  assert.equal(findHardcodedCopy("Android", [{ relativePath: "feature/pay/preview/PayPreviews.kt", text: 'Text("Sample")' } as never]).length, 0);
+  assert.equal(findHardcodedCopy("iOS", [{ relativePath: "Modules/Pay/PayView+Previews.swift", text: 'Text("Sample")' } as never]).length, 0);
+});
+
+test("MIRROR_AI_HARDCODED_COPY=off turns the hard-coded strings check off", async () => {
+  const { hardcodedCopyEnabled } = await import("../src/budget-audit.ts");
+  const before = process.env.MIRROR_AI_HARDCODED_COPY;
+  delete process.env.MIRROR_AI_HARDCODED_COPY;
+  assert.equal(hardcodedCopyEnabled(), true);
+  process.env.MIRROR_AI_HARDCODED_COPY = "off";
+  assert.equal(hardcodedCopyEnabled(), false);
+  if (before === undefined) delete process.env.MIRROR_AI_HARDCODED_COPY;
+  else process.env.MIRROR_AI_HARDCODED_COPY = before;
+});

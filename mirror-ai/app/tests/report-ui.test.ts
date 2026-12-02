@@ -151,4 +151,15 @@ test("the first page lists every module with its section counts and links to the
   assert.match(html, /<a class="ov-row" href="#beta"/);
   assert.match(html, /if \(!h \|\| h === 'overview'\) \{ showOverview\(\); return; \}/);
   assert.doesNotMatch(html, /<h1 id="hero-title">[^<]*\.<\/h1>/);
+  // Opening a module (or going back to the list) starts at the top of the page.
+  assert.match(html, /function landOnPage\(page\) \{ if \(LAST_PAGE !== null && LAST_PAGE !== page\) window\.scrollTo\(0, 0\);/);
+  assert.match(html, /landOnPage\(mod\);/);
+});
+
+test("opening a module from the list, or going back to it, starts at the top of the page", () => {
+  const md = ["# Business logic audit — Alpha", "", "### 1. Business Logic Difference Matrix", "", "None.", "", "# Business logic audit — Beta", "", "### 1. Business Logic Difference Matrix", "", "None."].join("\n");
+  const { html } = renderReportUi(md);
+  assert.match(html, /function landOnPage\(page\) \{ if \(LAST_PAGE !== null && LAST_PAGE !== page\) window\.scrollTo\(0, 0\); LAST_PAGE = page; \}/);
+  assert.match(html, /function showOverview\(\) \{\n  landOnPage\('overview'\);/);
+  assert.match(html, /landOnPage\(mod\);\n  if \(!cfg\.tabs\.includes\(tab\)\)/);
 });
