@@ -202,7 +202,7 @@ fetch_security_rules() {
     echo "security rules: ${MIRROR_AI_SECURITY_RULES_SOURCE:-$MIRROR_AI_SECURITY_RULES}" | tee -a "$LOG" >&2
     return 0
   fi
-  local repo="${MIRROR_AI_RULES_REPO:-${MIRROR_AI_REPORTS_REPO:-git@bitbucket.org:paytmteam/superapp-workspace.git}}"
+  local repo="${MIRROR_AI_RULES_REPO:-${MIRROR_AI_REPORTS_REPO:-git@ssh.bitbucket.org:paytmteam/superapp-workspace.git}}"
   local ref="${MIRROR_AI_RULES_REF:-${MIRROR_AI_REPORTS_BRANCH:-mirror-ai-reports}}" file="${MIRROR_AI_RULES_PATH:-docs/security-rules.md}" tmp sha
   tmp="$(mktemp -d)"
   local why=""
@@ -258,7 +258,7 @@ render_report_ui() {
 reserve_report_folder() {
   local run="$OUT/run.json"
   [ -f "$run" ] || return 0
-  local repo="${MIRROR_AI_REPORTS_REPO:-git@bitbucket.org:paytmteam/superapp-workspace.git}"
+  local repo="${MIRROR_AI_REPORTS_REPO:-git@ssh.bitbucket.org:paytmteam/superapp-workspace.git}"
   local branch app folder sid tmp dest n
   branch="$(node -e 'process.stdout.write(String(require(process.argv[1]).branchRef||""))' "$run" 2>/dev/null)"
   app="$(node -e 'process.stdout.write(String(require(process.argv[1]).app||""))' "$run" 2>/dev/null)"

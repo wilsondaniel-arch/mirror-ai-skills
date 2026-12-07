@@ -17,7 +17,7 @@ set -euo pipefail
 
 ART="$(cd "${1:?usage: ark-notify.sh <artifacts_dir>}" && pwd)"
 APP="$(cd "$(dirname "$0")/.." && pwd)"
-REPO="${MIRROR_AI_REPORTS_REPO:-git@bitbucket.org:paytmteam/superapp-workspace.git}"
+REPO="${MIRROR_AI_REPORTS_REPO:-git@ssh.bitbucket.org:paytmteam/superapp-workspace.git}"
 
 for f in summary.json run.json; do
   [ -f "$ART/$f" ] || { echo "ark-notify: $ART/$f is missing" >&2; exit 1; }

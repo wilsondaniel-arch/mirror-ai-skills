@@ -14,7 +14,7 @@
 # <artifacts_dir>.
 #
 # Environment:
-#   MIRROR_AI_REPORTS_REPO   clone URL   (default git@bitbucket.org:paytmteam/superapp-workspace.git)
+#   MIRROR_AI_REPORTS_REPO   clone URL   (default git@ssh.bitbucket.org:paytmteam/superapp-workspace.git)
 #   MIRROR_AI_REPORTS_API    workspace/repo for the REST API (default paytmteam/superapp-workspace)
 #   MIRROR_AI_REPORTS_BASE   PR target branch (default main)
 #   MIRROR_AI_REPORTS_BRANCH override the <app>/reports branch name
@@ -24,7 +24,7 @@ set -euo pipefail
 
 ART="$(cd "${1:?usage: ark-publish.sh <artifacts_dir>}" && pwd)"
 APP="$(cd "$(dirname "$0")/.." && pwd)"
-REPO="${MIRROR_AI_REPORTS_REPO:-git@bitbucket.org:paytmteam/superapp-workspace.git}"
+REPO="${MIRROR_AI_REPORTS_REPO:-git@ssh.bitbucket.org:paytmteam/superapp-workspace.git}"
 API_REPO="${MIRROR_AI_REPORTS_API:-paytmteam/superapp-workspace}"
 BASE="${MIRROR_AI_REPORTS_BASE:-main}"
 API="https://api.bitbucket.org/2.0/repositories/$API_REPO"

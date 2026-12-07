@@ -16,7 +16,7 @@
 #   ATLASSIAN_SITE_NAME   e.g. mypaytm  (or JIRA_BASE_URL=https://mypaytm.atlassian.net)
 #   MIRROR_AI_JIRA_PROJECT   default TER
 #   MIRROR_AI_JIRA_ASSIGNEE  assignee email (optional)
-#   MIRROR_AI_REPORTS_REPO   for --published (default git@bitbucket.org:paytmteam/superapp-workspace.git)
+#   MIRROR_AI_REPORTS_REPO   for --published (default git@ssh.bitbucket.org:paytmteam/superapp-workspace.git)
 set -euo pipefail
 
 APP="$(cd "$(dirname "$0")/.." && pwd)"
@@ -40,7 +40,7 @@ if [ -z "$EMAIL" ] || [ -z "$TOKEN" ]; then
 fi
 
 if [ -n "$PUBLISHED" ]; then
-  REPO="${MIRROR_AI_REPORTS_REPO:-git@bitbucket.org:paytmteam/superapp-workspace.git}"
+  REPO="${MIRROR_AI_REPORTS_REPO:-git@ssh.bitbucket.org:paytmteam/superapp-workspace.git}"
   APP_ID="${PUBLISHED%%/*}"
   WORK="$(mktemp -d)"
   git clone -q --depth 1 --filter=blob:none --sparse -b "$APP_ID/reports" "$REPO" "$WORK/repo"

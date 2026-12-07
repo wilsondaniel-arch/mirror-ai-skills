@@ -113,7 +113,8 @@ export interface RunJson extends RunMeta {
 /** https://<host>/<owner>/<repo> from a git remote (ssh or https, credentials dropped), or undefined. */
 export function repoWebUrl(remote: string): string | undefined {
   const m = remote.trim().match(/^(?:ssh:\/\/)?(?:git@|https?:\/\/(?:[^@/]+@)?)([^:/]+)[:/]+(.+?)(?:\.git)?\/?$/);
-  return m ? `https://${m[1]}/${m[2]}` : undefined;
+  // Bitbucket serves SSH on ssh.bitbucket.org (and altssh.bitbucket.org) but the web UI on bitbucket.org.
+  return m ? `https://${m[1].replace(/^(?:alt)?ssh\.(bitbucket\.org)$/, "$1")}/${m[2]}` : undefined;
 }
 
 export function buildRunMeta(input: {
