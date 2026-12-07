@@ -354,7 +354,7 @@ export function passSpec(request: AuditRequest, pass: AuditPass): string {
   return parts.join("\n\n");
 }
 
-function reportIdentity(request: AuditRequest, def: ModuleDef, pass: AuditPass, runner: Runner): ReportIdentity {
+export function reportIdentity(request: AuditRequest, def: ModuleDef, pass: AuditPass, runner: Runner): ReportIdentity {
   const spec = passSpec(request, pass);
   return {
     projectRoot: request.projectRoot,
@@ -362,9 +362,10 @@ function reportIdentity(request: AuditRequest, def: ModuleDef, pass: AuditPass, 
     iosPath: request.iosPath,
     moduleKey: def.id,
     label: pass.id === "logic" ? def.label : `${def.label} · ${pass.title}`,
-    prompts: promptsFingerprint(`${pass.id}\u0000${spec}`),
     // The hard-coded copy check off gives a different report: never reuse a section saved with it on.
-    runner: hardcodedCopyEnabled() ? runner : `${runner}+no-hardcoded-copy`,
+    // (In the prompts fingerprint, not in runner: runner also picks HOW Claude is called.)
+    prompts: promptsFingerprint(`${pass.id}\u0000${spec}${hardcodedCopyEnabled() ? "" : "\u0000no-hardcoded-copy"}`),
+    runner,
     effort: identityEffort(runner, request),
     model: resolveAuditModel(runner, request),
   };
