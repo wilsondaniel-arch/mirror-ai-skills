@@ -190,6 +190,24 @@ LOG="$OUT/mirror-ai-run.log"
   echo "hard-coded strings check: ${MIRROR_AI_HARDCODED_COPY:-on}"
 } > "$LOG"
 
+# Claude access check (subscription CLI): one tiny request before auditing every
+# module, so a missing or rejected sign-in fails in seconds with the real error
+# instead of after every section fails. Never prints the token, only its kind.
+if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
+  case "${CLAUDE_CODE_OAUTH_TOKEN:-}" in
+    "") TOKEN_KIND="not set" ;;
+    sk-ant-oat*) TOKEN_KIND="set (OAuth token, ${#CLAUDE_CODE_OAUTH_TOKEN} chars)" ;;
+    sk-ant-api*) TOKEN_KIND="set, but it holds an API key, not an OAuth token" ;;
+    *) TOKEN_KIND="set (unrecognised format, ${#CLAUDE_CODE_OAUTH_TOKEN} chars)" ;;
+  esac
+  echo "claude CLI: $(command -v claude || echo missing) ($(claude --version 2>/dev/null | head -1)); CLAUDE_CODE_OAUTH_TOKEN: $TOKEN_KIND" | tee -a "$LOG" >&2
+  if ! CLAUDE_CHECK="$(printf "Reply with the single word: ok" | timeout 180 claude -p --model "$MIRROR_AI_SCAN_MODEL" --tools "" --strict-mcp-config --setting-sources "" --no-session-persistence --output-format text 2>&1)"; then
+    echo "error: the claude CLI cannot reach Claude, so no module can be audited: $(printf "%s" "$CLAUDE_CHECK" | tail -3 | tr "\n" " ")" | tee -a "$LOG" >&2
+    exit 1
+  fi
+  echo "claude CLI check: ok" | tee -a "$LOG" >&2
+fi
+
 # The security pass maps every finding to a rule of the knowledge base in
 # superapp-workspace (docs/security-rules.md on the reports branch, mirror-ai-reports). It is fetched fresh each
 # run, so a merged rule applies to the next audit without a tool release. The
@@ -206,8 +224,9 @@ fetch_security_rules() {
   local ref="${MIRROR_AI_RULES_REF:-${MIRROR_AI_REPORTS_BRANCH:-mirror-ai-reports}}" file="${MIRROR_AI_RULES_PATH:-docs/security-rules.md}" tmp sha
   tmp="$(mktemp -d)"
   local why=""
-  if ! timeout 120 git clone --quiet --depth 1 --filter=blob:none --no-checkout -b "$ref" "$repo" "$tmp/r" 2>/dev/null; then
-    why="superapp-workspace $ref not reachable"
+  if ! timeout 120 git clone --quiet --depth 1 --filter=blob:none --no-checkout -b "$ref" "$repo" "$tmp/r" 2>"$tmp/clone.err"; then
+    # Keep git's own reason (minus Bitbucket's banner) so an access problem is visible in the log.
+    why="superapp-workspace $ref not reachable: $(grep -v -e "^-*$" -e "^\s*$" "$tmp/clone.err" | grep -i -m1 -e denied -e fatal -e "could not" -e moved -e timed || echo "no error output")"
   elif ! git -C "$tmp/r" show "HEAD:$file" > "$OUT/security-rules.md" 2>/dev/null; then
     why="$file not on superapp-workspace $ref"
   elif [ "$(cd "$APP" && node --experimental-strip-types src/security-rules.ts count "$OUT/security-rules.md" 2>/dev/null || echo 0)" = "0" ]; then
