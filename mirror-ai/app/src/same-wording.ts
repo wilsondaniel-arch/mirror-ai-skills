@@ -21,8 +21,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { main as renderReportUi } from "./report-ui.ts";
 import { summarizeReport, type ReportSummary } from "./report-summary.ts";
-import { claudeJudge, type JudgeFn, type JudgeItem } from "./logic-judge.ts";
-import { itemsOf, type EarlierRef, type ProblemRow, type Trajectory } from "./trajectory.ts";
+import { claudeJudge, shortlist, type JudgeFn, type JudgeItem } from "./logic-judge.ts";
+import { earlierRefOf, itemsOf, type EarlierRef, type ProblemRow, type Trajectory } from "./trajectory.ts";
 
 /** Columns that describe what is found now, so they are never copied from the earlier row. */
 const KEEP_CURRENT = /^(id|severity|confidence|platform|matched|divergent|contract|drift|join key)$/i;
@@ -128,14 +128,14 @@ export async function keepEarlierWording(
   current: string,
   earlier: (ref: EarlierRef) => string | null,
   links: WordingLink[],
-  judge: JudgeFn | null = claudeJudge(),
+  judge: JudgeFn | null = claudeJudge({ batchSize: 6 }),
 ): Promise<{ markdown: string; kept: WordingLink[]; unconfirmed: number }> {
   const lines = current.split("\n");
   const nowRows = tableRows(current);
   const parsed = new Map<string, TableRow[]>();
   const kept: WordingLink[] = [];
   const done = new Set<number>();
-  const planned: { link: WordingLink; target: TableRow; source: TableRow }[] = [];
+  const planned: { link: WordingLink; target: TableRow; source: TableRow; pool: TableRow[] }[] = [];
   for (const link of links) {
     const target = nowRows.find((row) => row.section === link.section && row.id === link.id && !done.has(row.line));
     if (!target) continue;
@@ -147,34 +147,48 @@ export async function keepEarlierWording(
     const source = parsed.get(key)!.find((row) => row.section === link.earlier.section && row.id === link.earlier.id && row.header.join("|") === target.header.join("|"));
     if (!source || done.has(target.line)) continue;
     done.add(target.line);
-    planned.push({ link, target, source });
+    planned.push({ link, target, source, pool: parsed.get(key)! });
   }
-  // Loose matches (a shared file and a few words) are only reworded when the logic check confirms
-  // they are the same problem; a wrong pairing must never put earlier text on a different finding.
-  const ask: JudgeItem[] = planned
-    .filter(({ link, target, source }) => !link.verified && !obviouslySame(target, source))
-    .map(({ link, target, source }) => ({
-      key: `${link.section} ${link.id}`,
-      severity: "",
-      type: "",
-      now: lines[target.line].slice(0, 1400),
-      candidates: [{ ref: `${link.earlier.folder} · ${link.earlier.section} ${link.earlier.id}`, text: `| ${source.cells.join(" | ")} |`.slice(0, 900) }],
-    }));
-  let confirmed = new Set<string>();
+  // Loose matches (a shared file and a few words) can pair the wrong rows. For those the logic
+  // check reads the current row against the likeliest earlier rows (shared files and code names,
+  // the trend's pick included) and names the one with the same logic; only that row's wording is
+  // used. No confirmation, no rewording: earlier text must never land on a different finding.
+  const rowText = (row: TableRow) => `| ${row.cells.join(" | ")} |`;
+  const refOf = (folder: string, row: TableRow) => `${folder} · ${row.section} ${row.id}`;
+  const loose = planned.filter(({ link, target, source }) => !link.verified && !obviouslySame(target, source));
+  const ask: JudgeItem[] = loose.map(({ link, target, source, pool }) => {
+    const sameTable = pool.filter((row) => row.header.join("|") === target.header.join("|"));
+    const picks = shortlist({ section: target.section, id: target.id, text: lines[target.line] }, sameTable.map((row) => ({ section: row.section, id: row.id, text: rowText(row), report: link.earlier.folder })), 6);
+    const paired = { ref: refOf(link.earlier.folder, source), text: rowText(source).slice(0, 900) };
+    const candidates = [paired, ...picks.filter((pick) => pick.ref !== paired.ref)].slice(0, 6);
+    return { key: `${link.section} ${link.id}`, severity: "", type: "", now: lines[target.line].slice(0, 1400), candidates };
+  });
+  const chosen = new Map<string, EarlierRef>();
   if (ask.length && judge) {
     try {
-      confirmed = new Set([...(await judge(ask)).values()].filter((answer) => answer.verdict === "existed").map((answer) => answer.key));
+      for (const answer of (await judge(ask)).values()) {
+        const ref = answer.verdict === "existed" ? earlierRefOf(answer.previous) : undefined;
+        const offered = ask.find((item) => item.key === answer.key)?.candidates.some((candidate) => candidate.ref === answer.previous);
+        if (ref && offered) chosen.set(answer.key, ref);
+      }
     } catch {
       /* no logic check: loose matches keep their current wording */
     }
   }
   const asked = new Set(ask.map((item) => item.key));
   let unconfirmed = 0;
-  for (const { link, target, source } of planned) {
+  for (const entry of planned) {
+    const { link, target } = entry;
+    let { source } = entry;
     const key = `${link.section} ${link.id}`;
-    if (asked.has(key) && !confirmed.has(key)) {
-      unconfirmed++;
-      continue;
+    if (asked.has(key)) {
+      const ref = chosen.get(key);
+      const picked = ref && entry.pool.find((row) => row.section === ref.section && row.id === ref.id && row.header.join("|") === target.header.join("|"));
+      if (!picked) {
+        unconfirmed++;
+        continue;
+      }
+      source = picked;
     }
     const cells = target.header.map((column, index) =>
       index === 0 || KEEP_CURRENT.test(column.replace(/\*/g, "").trim()) ? target.cells[index] : refreshLines(source.cells[index], target.cells),
@@ -257,7 +271,7 @@ export async function main(argv: string[]): Promise<number> {
   }
   const trajectory = JSON.parse(readFileSync(trajectoryFile, "utf8")) as Trajectory;
   const useJudge = !/^(off|0|false|no)$/i.test(process.env.MIRROR_AI_TREND_LOGIC ?? "");
-  const { markdown, kept, unconfirmed } = await keepEarlierWording(readFileSync(mdFile, "utf8"), earlierReader(historyDir), wordingLinks(trajectory), useJudge ? claudeJudge() : null);
+  const { markdown, kept, unconfirmed } = await keepEarlierWording(readFileSync(mdFile, "utf8"), earlierReader(historyDir), wordingLinks(trajectory), useJudge ? claudeJudge({ batchSize: 6 }) : null);
   if (unconfirmed) console.error(`same-wording: ${unconfirmed} loose match(es) not confirmed by the logic check keep their current wording`);
   if (kept.length === 0) {
     console.error("same-wording: no old problem needed its earlier wording");

@@ -68,3 +68,24 @@ test("rows from a table with other columns are left alone", async () => {
 test("citations move to the current line of the same file", () => {
   assert.equal(refreshLines("See `a/B.kt:3-5` and `C.swift:9`", ["x `a/B.kt:7-9`", "y `other/C.swift:12`"]), "See `a/B.kt:7-9` and `C.swift:12`");
 });
+
+test("when the trend paired the wrong earlier row, the logic check's pick is used instead", async () => {
+  // The trend paired BL-02 (OTP) with BL-04 (due dates); the judge sees both and names BL-07.
+  const links: WordingLink[] = [{ section: "Pay", id: "BL-02", earlier: ref("BL-04") }];
+  const seen: string[][] = [];
+  const judge: JudgeFn = async (items) => {
+    seen.push(items[0].candidates.map((candidate) => candidate.ref));
+    return new Map<string, Judgement>([[items[0].key, { key: items[0].key, verdict: "existed", previous: "Prev · Pay BL-07", logicNow: "", reason: "" }]]);
+  };
+  const { markdown } = await keepEarlierWording(NOW, earlier, links, judge);
+  assert.ok(seen[0].includes("Prev · Pay BL-04") && seen[0].includes("Prev · Pay BL-07"));
+  assert.equal(row(markdown, "BL-02")[1], "Retry limit on OTP");
+});
+
+test("a pick the judge was not offered is ignored", async () => {
+  const links: WordingLink[] = [{ section: "Pay", id: "BL-02", earlier: ref("BL-07") }];
+  const judge: JudgeFn = async (items) => new Map([[items[0].key, { key: items[0].key, verdict: "existed" as const, previous: "Prev · Pay BL-99", logicNow: "", reason: "" }]]);
+  const { markdown, unconfirmed } = await keepEarlierWording(NOW, earlier, links, judge);
+  assert.equal(unconfirmed, 1);
+  assert.equal(row(markdown, "BL-02")[1], "OTP attempts before lock");
+});
