@@ -92,3 +92,20 @@ test("switching tab or module scrolls back to the top of the page", async () => 
   const parity = renderReportUi("# Business logic audit — Pay\n\n### 1. Business Logic Difference Matrix\n\n| ID | Business Area | Android Behavior | iOS Behavior | Business Impact | Severity | Confidence |\n|---|---|---|---|---|---|---|\n| BL-01 | Due date | a | b | c | High | Confirmed |\n").html;
   for (const html of [trend, parity]) assert.match(html, /addEventListener\('hashchange', \(\) => \{ route\(\);[^}]*window\.scrollTo\(\{ top: 0, left: 0, behavior: 'instant' \}\); \}\)/);
 });
+
+test("the Problems fixed tip is built from each run's own fixes, with no numbers", () => {
+  const of = (kind: Finding["kind"], id: string, area: string): Finding => ({ ...finding(id, "High", ["app/src/Pay.kt"], area), kind, fingerprint: `fp-${kind}-${id}` });
+  const tipFor = (before: ModuleSummary[], now: ModuleSummary[]) => {
+    const trajectory = computeTrajectory(run("now", "2026-12-07T00:00:00Z", now), [run("prev", "2026-11-18T00:00:00Z", before)], changed);
+    const html = renderTrendReport(trajectory);
+    return (/<span class="info-pop"[^>]*>(.*?)<\/span><\/span>/.exec(html)?.[1] ?? "").replace(/<[^>]+>/g, "");
+  };
+  const a = tipFor(
+    [{ ...module("shop", [of("business-logic", "BL-01", "Order total rounding"), of("business-logic", "BL-02", "Order id format")]), security: { findings: [{ id: "SEC-01", severity: "High", confidence: "Confirmed", domain: "WebView and embedded web", files: ["Pay.swift"], fingerprint: "fp-sec-01" }] } } as unknown as ModuleSummary],
+    [module("shop", [])],
+  );
+  const b = tipFor([module("wallet", [of("api-drift", "API-1", "`wallet/balance` `BODY`")]), module("login", [of("business-logic", "BL-07", "OTP retry limit")])], [module("wallet", []), module("login", [])]);
+  assert.equal(a, "Current app performed well in fixing WebView and embedded web security issues and Shop logic problems.");
+  assert.equal(b, "Current app performed well in fixing wallet/balance API problems and Login logic problems.");
+  assert.ok(!/\d/.test(a) && !/\d/.test(b));
+});
