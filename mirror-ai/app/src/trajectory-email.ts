@@ -121,7 +121,7 @@ function numberRows(trajectory: Trajectory): Row[] {
     { label: "Health score", value: `${trajectory.healthBefore ?? "—"} → ${trajectory.healthAfter ?? "—"}`, note: "(out of 100)" },
     { label: "New problems", value: `${trajectory.newProblems}`, note: "(came with recent code changes)" },
     { label: "Problems fixed", value: `${trajectory.fixed}` },
-    { label: "Came back again", value: `${trajectory.cameBack}`, note: "(was fixed before, broken again)" },
+    { label: "Old problems", value: `${trajectory.cameBack + (trajectory.seenBefore ?? 0) + (trajectory.changedProblems ?? 0)}`, note: "(already reported before)" },
     { label: "Serious security", value: `${trajectory.newSerious}`, note: "new" },
     { label: "Big issues open", value: `${trajectory.bigOpen}`, note: bigNote },
   ];

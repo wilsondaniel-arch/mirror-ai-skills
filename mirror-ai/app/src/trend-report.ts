@@ -4,7 +4,7 @@
  * (public/report-ui.css and the report-ui.ts building blocks).
  *
  * Tabs: Overview (cards, what happened, fix first, health over time),
- * Sections, New, Fixed, Came back, Hotspots (problem mix, files with the most
+ * Sections, New, Fixed, Old problems, Hotspots (problem mix, files with the most
  * open problems, open the longest).
  *
  *   node --experimental-strip-types src/trend-report.ts <trajectory.json> [--out trend-report.html]
@@ -162,6 +162,8 @@ export function renderTrendReport(trajectory: Trajectory): string {
   const added = trajectory.modules.flatMap((module) => module.problems.added);
   const fixed = trajectory.modules.flatMap((module) => module.problems.fixed);
   const cameBack = trajectory.modules.flatMap((module) => module.problems.cameBack);
+  const seenBefore = trajectory.modules.flatMap((module) => module.problems.seenBefore ?? []);
+  const changedRows = trajectory.modules.flatMap((module) => module.problems.changed ?? []);
   const title = `${app}${sprint ? ` ${sprint}` : ""} Trend Report`;
   const since = trajectory.comparedWith ? `the ${day(trajectory.comparedWith)} check` : "the last check";
 
@@ -191,7 +193,7 @@ export function renderTrendReport(trajectory: Trajectory): string {
     glassStat("Health score", trajectory.firstCheck ? `${trajectory.healthAfter ?? "—"}` : `${trajectory.healthBefore ?? "—"} → ${trajectory.healthAfter ?? "—"}`, "out of 100", healthTone),
     glassStat("New problems", trajectory.newProblems, "in code that changed", trajectory.newProblems ? "negative" : "positive"),
     glassStat("Problems fixed", trajectory.fixed, "gone since last check", trajectory.fixed ? "positive" : "neutral"),
-    glassStat("Came back again", trajectory.cameBack, "fixed before, back now", trajectory.cameBack ? "negative" : "positive"),
+    glassStat("Old problems", trajectory.cameBack + (trajectory.seenBefore ?? 0) + (trajectory.changedProblems ?? 0), "already reported before", "neutral"),
   ].join("")}</div>
 <div class="glass-row two">${[
     glassStat("Serious security", trajectory.newSerious, "new Critical / High", trajectory.newSerious ? "negative" : "positive"),
@@ -263,16 +265,19 @@ ${module.history.length > 1 ? `<div class="spark-row"><span class="spark-label">
   ])}${sectionCards}</section>`;
 
   // ---- problem tabs
-  const seenBefore = trajectory.modules.flatMap((module) => module.problems.seenBefore ?? []);
-  const changedRows = trajectory.modules.flatMap((module) => module.problems.changed ?? []);
+  const oldCount = cameBack.length + seenBefore.length + changedRows.length;
   const logicNote = trajectory.logicCheck && trajectory.logicCheck.status !== "skipped"
-    ? notice(`Each problem here was checked <strong>by its logic</strong> against the earlier reports of this product (any section). ${seenBefore.length} that were already reported are in <em>Seen before</em>; ${changedRows.length} whose behaviour changed are in <em>Changed</em>.${trajectory.logicCheck.status !== "done" ? ` The check was ${esc(trajectory.logicCheck.status)}: ${esc(trajectory.logicCheck.note)}.` : ""}`, "ℹ")
+    ? notice(`Only problems introduced since the last check. Each one was checked <strong>by its logic</strong> against the earlier reports of this product (any section); the ones already reported before are under <em>Old problems</em>.${trajectory.logicCheck.status !== "done" ? ` The check was ${esc(trajectory.logicCheck.status)}: ${esc(trajectory.logicCheck.note)}.` : ""}`, "ℹ")
     : "";
   const newTab = `<section id="sec-new" class="section">${secHead(`New problems · ${added.length}`)}${logicNote}${problemCards("new", added, "No new problems since the last check.")}</section>`;
-  const changedTab = `<section id="sec-changed" class="section">${secHead(`Changed · ${changedRows.length}`)}${notice("Reported before in the same area, but the behaviour is different now: a regression, another platform affected, or the two checks disagree.", "△")}${judgedCards("changed", changedRows, "Nothing changed.", `<span class=\"badge badge-drift\">Changed</span>`)}</section>`;
-  const seenTab = `<section id="sec-seen" class="section">${secHead(`Seen before · ${seenBefore.length}`)}${notice("Looked new by wording, but the same problem (same behaviour and root cause) was already in an earlier report. Not counted as new.", "≡")}${judgedCards("seen", seenBefore, "Nothing.", `<span class=\"badge badge-potential\">Seen before</span>`)}</section>`;
   const fixedTab = `<section id="sec-fixed" class="section">${secHead(`Fixed since last check · ${fixed.length}`)}${problemCards("fixed", fixed, "Nothing fixed since the last check.", `<span class="badge badge-up">Fixed</span>`)}</section>`;
-  const backTab = `<section id="sec-back" class="section">${secHead(`Came back again · ${cameBack.length}`)}${notice("These were fixed in an earlier check and are back now, in code that changed.", "↺")}${problemCards("back", cameBack, "Nothing came back.", `<span class="badge badge-down">Came back</span>`)}</section>`;
+  // Old problems: everything already reported before — the same problem found by the logic check,
+  // the same area now behaving differently, and problems that were in an older report and are back.
+  const oldTab = `<section id="sec-old" class="section">${secHead(`Old problems · ${oldCount}`)}${notice("Problems that were already reported in an earlier check of this product. They are not new in this sprint.", "≡")}${
+    oldCount === 0 ? notice("No old problems.", "✓") : ""
+  }${seenBefore.length ? `<h3 class="old-group">Already in the previous report · ${seenBefore.length}</h3>${judgedCards("seen", seenBefore, "", `<span class="badge badge-potential">Seen before</span>`)}` : ""}${
+    changedRows.length ? `<h3 class="old-group">Reported before, behaviour changed · ${changedRows.length}</h3>${judgedCards("changed", changedRows, "", `<span class="badge badge-drift">Changed</span>`)}` : ""
+  }${cameBack.length ? `<h3 class="old-group">In an older report, missing from the last one, back now · ${cameBack.length}</h3>${problemCards("back", cameBack, "", `<span class="badge badge-down">Came back</span>`)}` : ""}</section>`;
 
   // ---- hotspots
   const mixCards = TYPE_ORDER.filter((type) => trajectory.mix[type]).map((type) => {
@@ -309,9 +314,7 @@ ${longest || notice("No problem has stayed open across several checks.", "✓")}
     { key: "sections", label: "Sections", count: String(trajectory.modules.length), hot: false },
     { key: "new", label: "New", count: String(added.length), hot: added.length > 0 },
     { key: "fixed", label: "Fixed", count: String(fixed.length), hot: false },
-    { key: "back", label: "Came back", count: String(cameBack.length), hot: cameBack.length > 0 },
-    { key: "changed", label: "Changed", count: String(changedRows.length), hot: changedRows.length > 0 },
-    { key: "seen", label: "Seen before", count: String(seenBefore.length), hot: false },
+    { key: "old", label: "Old problems", count: String(oldCount), hot: false },
     { key: "hot", label: "Hotspots", count: "", hot: false },
   ];
   const meta = {
@@ -372,6 +375,7 @@ ${longest || notice("No problem has stayed open across several checks.", "✓")}
   .spark-label { font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--text-tertiary); }
   .mini-row { padding: 6px 0; border-bottom: 1px solid rgba(26,61,99,0.08); font-size: 14px; } .mini-row:last-child { border-bottom: 0; }
   .mini-id, .muted-note { color: var(--text-tertiary); font-size: 12px; }
+  .old-group { font-size: 15px; font-weight: 600; color: var(--text-tertiary); margin: 28px 0 12px; }
   .hot-table { width: 100%; border-collapse: collapse; font-size: 14px; }
   .hot-table th { text-align: left; font-size: 12px; font-weight: 600; color: var(--text-tertiary); padding: 10px 14px; border-bottom: 1px solid var(--border); }
   .hot-table td { padding: 12px 14px; border-bottom: 1px solid rgba(26,61,99,0.08); vertical-align: top; }
@@ -426,9 +430,7 @@ ${overview}
 ${sectionsTab}
 ${newTab}
 ${fixedTab}
-${backTab}
-${changedTab}
-${seenTab}
+${oldTab}
 ${hotTab}
 </main>
 <script>${script}</script>

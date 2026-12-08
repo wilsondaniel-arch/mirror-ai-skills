@@ -689,6 +689,11 @@ export async function refineWithLogic(
   earlier: { report: string; markdown: string }[],
   judge: JudgeFn = claudeJudge(),
 ): Promise<Trajectory> {
+  // Trajectories saved before the logic check existed have no seenBefore / changed lists.
+  for (const module of trajectory.modules) {
+    module.problems.seenBefore ??= [];
+    module.problems.changed ??= [];
+  }
   const added = trajectory.modules.flatMap((module) => module.problems.added.map((row) => ({ module, row })));
   if (added.length === 0 || earlier.length === 0) {
     trajectory.logicCheck = { status: "skipped", judged: 0, of: added.length, note: added.length ? "no earlier report of this product to compare with" : "no new problems" };
