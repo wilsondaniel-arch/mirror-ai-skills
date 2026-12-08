@@ -14,7 +14,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { card, cardHead, esc, headerMetaHtml, notice, REPORT_EXTRA_CSS, secHead, sevClass, statBar } from "./report-ui.ts";
 import { appLabel, sprintOf } from "./trajectory-email.ts";
-import { platformOf, type ModuleTrend, type OpenRow, type ProblemRow, type Trajectory } from "./trajectory.ts";
+import { platformOf, type JudgedRow, type ModuleTrend, type OpenRow, type ProblemRow, type Trajectory } from "./trajectory.ts";
 
 const projectRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const SECURITY_KEY = "appwidesecurity";
@@ -143,6 +143,17 @@ function fixFirst(trajectory: Trajectory): { row: ProblemRow; tag: string }[] {
   return picks;
 }
 
+/** Problems the logic check moved out of "new": each with the earlier finding it matched and why. */
+function judgedCards(prefix: string, rows: JudgedRow[], empty: string, badge: string): string {
+  if (rows.length === 0) return notice(esc(empty), "✓");
+  return [...rows]
+    .sort(bySeverity)
+    .map((row, i) =>
+      problemCard(`${prefix}-${i}`, row, i === 0, badge, `<strong>Earlier:</strong> ${esc(row.previous ?? "—")}<br><strong>Logic now:</strong> ${esc(row.logicNow)}<br><strong>Why:</strong> ${esc(row.reason)}`),
+    )
+    .join("");
+}
+
 export function renderTrendReport(trajectory: Trajectory): string {
   const app = appLabel(trajectory);
   const sprint = sprintOf(trajectory.androidBranch) ?? sprintOf(trajectory.iosBranch);
@@ -252,7 +263,14 @@ ${module.history.length > 1 ? `<div class="spark-row"><span class="spark-label">
   ])}${sectionCards}</section>`;
 
   // ---- problem tabs
-  const newTab = `<section id="sec-new" class="section">${secHead(`New problems · ${added.length}`)}${problemCards("new", added, "No new problems since the last check.")}</section>`;
+  const seenBefore = trajectory.modules.flatMap((module) => module.problems.seenBefore ?? []);
+  const changedRows = trajectory.modules.flatMap((module) => module.problems.changed ?? []);
+  const logicNote = trajectory.logicCheck && trajectory.logicCheck.status !== "skipped"
+    ? notice(`Each problem here was checked <strong>by its logic</strong> against the earlier reports of this product (any section). ${seenBefore.length} that were already reported are in <em>Seen before</em>; ${changedRows.length} whose behaviour changed are in <em>Changed</em>.${trajectory.logicCheck.status !== "done" ? ` The check was ${esc(trajectory.logicCheck.status)}: ${esc(trajectory.logicCheck.note)}.` : ""}`, "ℹ")
+    : "";
+  const newTab = `<section id="sec-new" class="section">${secHead(`New problems · ${added.length}`)}${logicNote}${problemCards("new", added, "No new problems since the last check.")}</section>`;
+  const changedTab = `<section id="sec-changed" class="section">${secHead(`Changed · ${changedRows.length}`)}${notice("Reported before in the same area, but the behaviour is different now: a regression, another platform affected, or the two checks disagree.", "△")}${judgedCards("changed", changedRows, "Nothing changed.", `<span class=\"badge badge-drift\">Changed</span>`)}</section>`;
+  const seenTab = `<section id="sec-seen" class="section">${secHead(`Seen before · ${seenBefore.length}`)}${notice("Looked new by wording, but the same problem (same behaviour and root cause) was already in an earlier report. Not counted as new.", "≡")}${judgedCards("seen", seenBefore, "Nothing.", `<span class=\"badge badge-potential\">Seen before</span>`)}</section>`;
   const fixedTab = `<section id="sec-fixed" class="section">${secHead(`Fixed since last check · ${fixed.length}`)}${problemCards("fixed", fixed, "Nothing fixed since the last check.", `<span class="badge badge-up">Fixed</span>`)}</section>`;
   const backTab = `<section id="sec-back" class="section">${secHead(`Came back again · ${cameBack.length}`)}${notice("These were fixed in an earlier check and are back now, in code that changed.", "↺")}${problemCards("back", cameBack, "Nothing came back.", `<span class="badge badge-down">Came back</span>`)}</section>`;
 
@@ -292,6 +310,8 @@ ${longest || notice("No problem has stayed open across several checks.", "✓")}
     { key: "new", label: "New", count: String(added.length), hot: added.length > 0 },
     { key: "fixed", label: "Fixed", count: String(fixed.length), hot: false },
     { key: "back", label: "Came back", count: String(cameBack.length), hot: cameBack.length > 0 },
+    { key: "changed", label: "Changed", count: String(changedRows.length), hot: changedRows.length > 0 },
+    { key: "seen", label: "Seen before", count: String(seenBefore.length), hot: false },
     { key: "hot", label: "Hotspots", count: "", hot: false },
   ];
   const meta = {
@@ -407,6 +427,8 @@ ${sectionsTab}
 ${newTab}
 ${fixedTab}
 ${backTab}
+${changedTab}
+${seenTab}
 ${hotTab}
 </main>
 <script>${script}</script>

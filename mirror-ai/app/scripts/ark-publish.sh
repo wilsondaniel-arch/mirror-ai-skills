@@ -94,6 +94,15 @@ export GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL:-mirror-ai@noreply.local}" GIT_COMMI
 # The trend against earlier checks of this app (reports/<app>/* on the branch): trajectory.json +
 # trend-report.html in the run folder, copied to the artifacts for the notify stage. Never fails the publish.
 trend_report() {
+  # The trend checks each "new" problem by its logic with Claude (src/logic-judge.ts): make sure
+  # the claude CLI is there (as ark-audit.sh does), and keep it inside the publish time limit.
+  if [ -z "${ANTHROPIC_API_KEY:-}" ] && ! command -v claude >/dev/null 2>&1; then
+    if [ ! -x "$APP/.tools/claude/node_modules/.bin/claude" ]; then
+      npm install --silent --no-audit --no-fund --prefix "$APP/.tools/claude" @anthropic-ai/claude-code >&2 || echo "ark-publish: claude CLI not installed; the trend skips its logic check" >&2
+    fi
+    export PATH="$APP/.tools/claude/node_modules/.bin:$PATH"
+  fi
+  export MIRROR_AI_JUDGE_BUDGET_MS="${MIRROR_AI_JUDGE_BUDGET_MS:-360000}"
   local dest="$1" ws="${MIRROR_AI_WORKSPACE:-${ARK_WORKSPACE:-${ARK_WORKSPACE_NAME:-}}}"
   if [ -z "$ws" ] && [ -n "${WORKSPACE_ROOT:-}" ]; then
     ws="$(basename "$(dirname "$WORKSPACE_ROOT")")"

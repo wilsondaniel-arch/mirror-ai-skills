@@ -20,6 +20,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { claudeJudge, reportRows, shortlist, type EarlierRow, type JudgeFn, type JudgeItem, type Judgement } from "./logic-judge.ts";
 import { CONFIDENCE_FACTOR, type Confidence, type ModuleSummary, type ReportSummary, type SecuritySeverity } from "./report-summary.ts";
 
 export interface RunMetaLite {
@@ -95,7 +96,16 @@ export interface ModuleTrend {
   bigOpen: number;
   bigOpenBefore: number;
   /** The rows behind newProblems / fixed / cameBack, for the trend report. */
-  problems: { added: ProblemRow[]; fixed: ProblemRow[]; cameBack: ProblemRow[]; stillOpen: OpenRow[] };
+  problems: {
+    added: ProblemRow[];
+    fixed: ProblemRow[];
+    cameBack: ProblemRow[];
+    stillOpen: OpenRow[];
+    /** "New" by matching, but the logic check found the same problem in an earlier report: not new. */
+    seenBefore: JudgedRow[];
+    /** "New" by matching; the logic check found the same area in an earlier report, behaving differently now. */
+    changed: JudgedRow[];
+  };
   /** Problem counts per type (Logic / UI / API / Security), last check and now. */
   mix: Record<string, { before: number; now: number }>;
   /** This section's health in every run that audited it (oldest first, one point per day). */
@@ -103,6 +113,14 @@ export interface ModuleTrend {
 }
 
 /** One problem as the trend report lists it. */
+/** A problem the logic check moved out of "new", with what it matched. */
+export interface JudgedRow extends ProblemRow {
+  /** "<report> · <section> <id>" of the earlier finding. */
+  previous: string | null;
+  logicNow: string;
+  reason: string;
+}
+
 export interface ProblemRow {
   section: string;
   id: string;
@@ -111,6 +129,8 @@ export interface ProblemRow {
   area: string;
   files: string[];
   serious: boolean;
+  /** What this problem added to the module's loss (new problems only), so a later reclassification can take it back. */
+  loss?: number;
 }
 
 /** A problem still open now, with how long it has been open. */
@@ -163,6 +183,12 @@ export interface Trajectory {
   mix: Record<string, { before: number; now: number }>;
   /** Problems open across the most checks (oldest first). */
   longestOpen: OpenRow[];
+  /** Problems the logic check found in an earlier report (not counted as new). */
+  seenBefore: number;
+  /** Problems in an earlier report's area that now behave differently. */
+  changedProblems: number;
+  /** How the logic check went: done / skipped / failed, how many it judged. */
+  logicCheck: { status: "done" | "partial" | "skipped" | "failed"; judged: number; of: number; note: string } | null;
   /** Health of the sections checked in this run, in every run that audited them (oldest first, one point per day). */
   healthHistory: { date: string; folder: string; score: number }[];
   /** Module runs only: the whole app now (latest result per section) against the last full check. */
@@ -400,7 +426,7 @@ export function moduleTrend(current: ModuleSummary, meta: RunMetaLite, history: 
     newSerious: 0,
     bigOpen,
     bigOpenBefore: 0,
-    problems: { added: [], fixed: [], cameBack: [], stillOpen: [] },
+    problems: { added: [], fixed: [], cameBack: [], stillOpen: [], seenBefore: [], changed: [] },
     mix: mixOf([], after),
     history: [],
   };
@@ -420,7 +446,7 @@ export function moduleTrend(current: ModuleSummary, meta: RunMetaLite, history: 
   let cameBack = 0;
   let newSerious = 0;
   const row = (item: Item): ProblemRow => ({ section: current.label, id: item.id, severity: item.severity, kind: item.kind, area: item.area, files: item.files, serious: item.serious });
-  const problems: ModuleTrend["problems"] = { added: [], fixed: [], cameBack: [], stillOpen: [] };
+  const problems: ModuleTrend["problems"] = { added: [], fixed: [], cameBack: [], stillOpen: [], seenBefore: [], changed: [] };
   for (const [, now] of pairs) problems.stillOpen.push({ ...row(now), ...openSince(now, current.key, history, meta.date) });
   for (const item of removed) {
     const changed = platformsChanged(item, android, ios);
@@ -435,13 +461,14 @@ export function moduleTrend(current: ModuleSummary, meta: RunMetaLite, history: 
     // Back in a file nobody touched is the checker flickering, not a fix that broke again.
     const back = changed !== false && older.some((old) => sameFinding(old, item));
     const factor = changed === true ? 1 : changed === false ? UNTOUCHED_NEW : UNKNOWN;
-    loss += item.weight * factor * (back ? CAME_BACK : 1);
+    const contribution = item.weight * factor * (back ? CAME_BACK : 1);
+    loss += contribution;
     if (back) {
       cameBack++;
       problems.cameBack.push(row(item));
     } else if (changed !== false) {
       newProblems++;
-      problems.added.push(row(item));
+      problems.added.push({ ...row(item), loss: contribution });
     }
     if (item.serious && changed !== false) newSerious++;
   }
@@ -615,12 +642,112 @@ export function computeTrajectory(current: Run, history: Run[], changedFiles: Ch
     hotspots,
     mix,
     longestOpen,
+    seenBefore: 0,
+    changedProblems: 0,
+    logicCheck: null,
     healthHistory: healthHistoryOf(
       new Set(current.summary.modules.filter((module) => !module.miscellaneous && module.key !== SECURITY_MODULE_KEY).map((module) => module.key)),
       [...earlier, current],
     ),
     wholeApp: meta.scope === "modules" ? wholeAppSince(current, earlier) : null,
   };
+}
+
+// ---- logic check: is a "new" problem really new?
+
+/** Recomputes module and overall percent, and the counts, after problems moved between lists. */
+function retotal(trajectory: Trajectory): void {
+  for (const module of trajectory.modules) {
+    if (module.percent === null || module.noCodeChange) continue;
+    module.loss = round1(Math.max(0, module.loss));
+    module.percent = percentOf(module.gain, module.loss, module.weightBefore, module.weightAfter);
+    module.direction = directionOf(module.percent);
+  }
+  const compared = trajectory.modules.filter((module) => module.percent !== null);
+  const sections = compared.filter((module) => module.key !== "miscellaneous");
+  if (!trajectory.firstCheck && !trajectory.noCodeChange) {
+    const gain = sections.reduce((sum, module) => sum + module.gain, 0);
+    const loss = sections.reduce((sum, module) => sum + module.loss, 0);
+    const denominator = sections.reduce((sum, module) => sum + Math.max(module.weightBefore, module.weightAfter, MIN_DENOMINATOR), 0);
+    trajectory.percent = round1(Math.max(-100, Math.min(100, (100 * (gain - loss)) / Math.max(denominator, MIN_DENOMINATOR))));
+    trajectory.direction = directionOf(trajectory.percent);
+  }
+  trajectory.newProblems = compared.reduce((sum, module) => sum + module.newProblems, 0);
+  trajectory.newSerious = compared.reduce((sum, module) => sum + module.newSerious, 0);
+  trajectory.seenBefore = trajectory.modules.reduce((sum, module) => sum + module.problems.seenBefore.length, 0);
+  trajectory.changedProblems = trajectory.modules.reduce((sum, module) => sum + module.problems.changed.length, 0);
+}
+
+/**
+ * Checks every "new" problem by its logic against the earlier reports of the same
+ * product (any section, any type). "existed" leaves the new list (and its score
+ * impact is taken back), "changed" moves to its own list; unanswered items stay new.
+ */
+export async function refineWithLogic(
+  trajectory: Trajectory,
+  currentMarkdown: string,
+  earlier: { report: string; markdown: string }[],
+  judge: JudgeFn = claudeJudge(),
+): Promise<Trajectory> {
+  const added = trajectory.modules.flatMap((module) => module.problems.added.map((row) => ({ module, row })));
+  if (added.length === 0 || earlier.length === 0) {
+    trajectory.logicCheck = { status: "skipped", judged: 0, of: added.length, note: added.length ? "no earlier report of this product to compare with" : "no new problems" };
+    return trajectory;
+  }
+  const nowRows = reportRows(currentMarkdown);
+  const earlierRows: EarlierRow[] = earlier.flatMap((report) => reportRows(report.markdown).map((row) => ({ ...row, report: report.report })));
+  const items: JudgeItem[] = [];
+  const target = new Map<string, { module: ModuleTrend; row: ProblemRow }>();
+  let unmatchedEarlier = 0;
+  const seenKeys = new Map<string, number>();
+  for (const { module, row } of added) {
+    const nowRow = nowRows.find((candidate) => candidate.section === module.label && candidate.id === row.id);
+    if (!nowRow) continue;
+    const candidates = shortlist(nowRow, earlierRows);
+    if (candidates.length === 0) {
+      unmatchedEarlier++; // nothing earlier touches its files or code: new without asking
+      continue;
+    }
+    const base = `${module.label} ${row.id}`;
+    const count = (seenKeys.get(base) ?? 0) + 1;
+    seenKeys.set(base, count);
+    const key = count > 1 ? `${base} #${count}` : base;
+    items.push({ key, severity: row.severity, type: row.kind, now: nowRow.text.length > 1400 ? `${nowRow.text.slice(0, 1400)} …` : nowRow.text, candidates });
+    target.set(key, { module, row });
+  }
+  let answers = new Map<string, Judgement>();
+  try {
+    answers = items.length ? await judge(items) : answers;
+  } catch (error) {
+    trajectory.logicCheck = { status: "failed", judged: 0, of: added.length, note: String((error as Error)?.message ?? error).slice(0, 200) };
+    return trajectory;
+  }
+  for (const [key, answer] of answers) {
+    const hit = target.get(key);
+    if (!hit || answer.verdict === "new") continue;
+    const { module, row } = hit;
+    const index = module.problems.added.indexOf(row);
+    if (index < 0) continue;
+    module.problems.added.splice(index, 1);
+    module.newProblems = Math.max(0, module.newProblems - 1);
+    const judged = { ...row, previous: answer.previous, logicNow: answer.logicNow, reason: answer.reason };
+    if (answer.verdict === "existed") {
+      module.loss -= row.loss ?? 0;
+      if (row.serious) module.newSerious = Math.max(0, module.newSerious - 1);
+      module.problems.seenBefore.push(judged);
+    } else {
+      module.problems.changed.push(judged);
+    }
+  }
+  retotal(trajectory);
+  const judgedCount = answers.size + unmatchedEarlier;
+  trajectory.logicCheck = {
+    status: answers.size === items.length ? "done" : answers.size > 0 ? "partial" : "failed",
+    judged: judgedCount,
+    of: added.length,
+    note: `${answers.size} checked by logic against ${earlier.map((report) => report.report).join(", ")}; ${unmatchedEarlier} had no earlier finding on the same files or code`,
+  };
+  return trajectory;
 }
 
 // ---- I/O
@@ -688,7 +815,7 @@ function totalSectionsFrom(indexFile: string | undefined, history: Run[]): numbe
   return full ? full.summary.modules.filter((module) => !module.miscellaneous && module.key !== SECURITY_MODULE_KEY).length : null;
 }
 
-export function main(argv: string[]): number {
+export async function main(argv: string[]): Promise<number> {
   const arg = (name: string) => {
     const index = argv.indexOf(name);
     return index >= 0 ? argv[index + 1] : undefined;
@@ -707,16 +834,36 @@ export function main(argv: string[]): number {
   const history = readHistory(historyDir);
   const changed = gitChangedFiles({ android: arg("--android-repo"), ios: arg("--ios-repo") });
   const trajectory = computeTrajectory(current, history, changed, totalSectionsFrom(arg("--modules-index"), history), arg("--workspace") ?? null);
+  // Logic check of every "new" problem against the latest earlier reports of the same product.
+  if (!/^(off|0|false|no)$/i.test(process.env.MIRROR_AI_TREND_LOGIC ?? "")) {
+    const currentMd = path.join(currentDir, "parity-report.md");
+    const mine = productOf(current.meta);
+    const earlier = existsSync(historyDir)
+      ? readdirSync(historyDir, { withFileTypes: true })
+          .filter((entry) => entry.isDirectory())
+          .map((entry) => ({ dir: path.join(historyDir, entry.name), run: readRun(path.join(historyDir, entry.name)) }))
+          .filter((item): item is { dir: string; run: Run } => !!item.run)
+          .filter(({ run }) => run.meta.date < current.meta.date && run.folder !== current.folder && !(current.meta.sessionId && run.meta.sessionId === current.meta.sessionId))
+          .filter(({ run }) => { const theirs = productOf(run.meta); return !mine || !theirs || mine === theirs; })
+          .filter(({ dir }) => existsSync(path.join(dir, "parity-report.md")))
+          .sort((a, b) => b.run.meta.date.localeCompare(a.run.meta.date))
+          .slice(0, Number(process.env.MIRROR_AI_JUDGE_REPORTS || 6))
+          .map(({ dir, run }) => ({ report: run.folder, markdown: readFileSync(path.join(dir, "parity-report.md"), "utf8") }))
+      : [];
+    if (existsSync(currentMd)) await refineWithLogic(trajectory, readFileSync(currentMd, "utf8"), earlier);
+    else trajectory.logicCheck = { status: "skipped", judged: 0, of: trajectory.newProblems, note: "parity-report.md not found beside summary.json" };
+    console.error(`trajectory: logic check ${trajectory.logicCheck?.status}: ${trajectory.logicCheck?.note}`);
+  }
   const json = JSON.stringify(trajectory, null, 2) + "\n";
   const out = arg("--out");
   if (out) writeFileSync(out, json);
   else process.stdout.write(json);
   console.error(
-    `trajectory: ${trajectory.firstCheck ? "first check" : `${trajectory.direction} ${trajectory.percent}%`} · new ${trajectory.newProblems} · fixed ${trajectory.fixed} · came back ${trajectory.cameBack} · serious security ${trajectory.newSerious}`,
+    `trajectory: ${trajectory.firstCheck ? "first check" : `${trajectory.direction} ${trajectory.percent}%`} · new ${trajectory.newProblems} · fixed ${trajectory.fixed} · came back ${trajectory.cameBack} · seen before ${trajectory.seenBefore} · changed ${trajectory.changedProblems} · serious security ${trajectory.newSerious}`,
   );
   return 0;
 }
 
 // realpath: /tmp and other symlinked paths still count as running this file directly.
 const entry = (() => { try { return pathToFileURL(realpathSync(process.argv[1] ?? "")).href; } catch { return ""; } })();
-if (import.meta.url === entry) process.exitCode = main(process.argv.slice(2));
+if (import.meta.url === entry) process.exitCode = await main(process.argv.slice(2));
