@@ -41,8 +41,35 @@ function day(iso: string | null | undefined, year = false): string {
 }
 
 /** A stat card with a light glass tint by meaning: positive (green), negative (red) or neutral (grey-blue). Text stays the report navy. */
-function glassStat(label: string, value: string | number, sub: string, tone: Tone, extra = ""): string {
-  return `<div class="stat-card glass glass-${tone}${extra ? ` ${extra}` : ""}"><div class="stat-label">${esc(label)}</div><div class="stat-value">${esc(value)}</div><div class="stat-sub">${esc(sub)}</div></div>`;
+function glassStat(label: string, value: string | number, sub: string, tone: Tone, extra = "", info = ""): string {
+  return `<div class="stat-card glass glass-${tone}${extra ? ` ${extra}` : ""}"><div class="stat-label">${esc(label)}${info}</div><div class="stat-value">${esc(value)}</div><div class="stat-sub">${esc(sub)}</div></div>`;
+}
+
+/** A small ⓘ that shows a short note on hover or keyboard focus (tap on touch screens). */
+function infoTip(html: string): string {
+  return `<span class="info-tip" tabindex="0" role="button" aria-label="How this is counted">i<span class="info-pop" role="tooltip">${html}</span></span>`;
+}
+
+const countBy = (values: string[]) =>
+  [...values.reduce((map, value) => map.set(value, (map.get(value) ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1]);
+const topList = (values: string[], max = 3) => countBy(values).slice(0, max).map(([name, n]) => `${esc(name)} (${n})`).join(", ");
+
+/** How "fixed" is decided, plus what this run fixed most, by security pattern, API endpoint and logic section. */
+function fixedInfo(fixed: ProblemRow[]): string {
+  const security = fixed.filter((row) => row.kind === "security");
+  const api = fixed.filter((row) => row.kind.startsWith("api"));
+  const logic = fixed.filter((row) => row.kind === "business-logic" || row.kind === "ui");
+  const pattern = (row: ProblemRow) => row.area.replace(/\s+(SEC|BL|UI)-\d+[a-z]*$/i, "").replace(/\s+App-wide$/i, "").trim();
+  const endpoint = (row: ProblemRow) => (/`([^`]+)`/.exec(row.area)?.[1] ?? row.area).trim();
+  const examples = [
+    security.length ? `<li><b>Security · ${security.length}</b>: ${topList(security.map(pattern))}</li>` : "",
+    api.length ? `<li><b>API · ${api.length}</b>: ${topList(api.map(endpoint))}</li>` : "",
+    logic.length ? `<li><b>Business logic / UI · ${logic.length}</b>: most in ${topList(logic.map((row) => row.section).filter((name) => name && name !== "None"))}</li>` : "",
+  ].join("");
+  return `<b>Fixed</b> = in the last report, not found now. A last-report problem counts as still there if it matches a current one by:
+<ul><li><b>Fingerprint</b>: same section, type and files</li><li><b>Security</b>: same rule, mostly the same files</li><li><b>API</b>: same endpoint</li><li><b>Logic / UI</b>: mostly the same wording, or a shared file plus related wording (row IDs are ignored)</li></ul>${
+    examples ? `<b>This run fixed most</b><ul>${examples}</ul>` : ""
+  }`;
 }
 
 function changeBadge(module: ModuleTrend): string {
@@ -192,7 +219,7 @@ export function renderTrendReport(trajectory: Trajectory): string {
 <div class="glass-row four">${[
     glassStat("Health score", trajectory.firstCheck ? `${trajectory.healthAfter ?? "—"}` : `${trajectory.healthBefore ?? "—"} → ${trajectory.healthAfter ?? "—"}`, "out of 100", healthTone),
     glassStat("New problems", trajectory.newProblems, "in code that changed", trajectory.newProblems ? "negative" : "positive"),
-    glassStat("Problems fixed", trajectory.fixed, "gone since last check", trajectory.fixed ? "positive" : "neutral"),
+    glassStat("Problems fixed", trajectory.fixed, "gone since last check", trajectory.fixed ? "positive" : "neutral", "", infoTip(fixedInfo(trajectory.modules.flatMap((module) => module.problems.fixed)))),
     glassStat("Old problems", oldProblemsCount(trajectory), "already reported before", "neutral"),
   ].join("")}</div>
 <div class="glass-row two">${[
@@ -271,7 +298,7 @@ ${module.history.length > 1 ? `<div class="spark-row"><span class="spark-label">
     ? notice(`Only problems introduced since the last check. Each one was checked <strong>by its logic</strong> against the earlier reports of this product (any section); the ones already reported before are under <em>Old problems</em>.${trajectory.logicCheck.status !== "done" ? ` The check was ${esc(trajectory.logicCheck.status)}: ${esc(trajectory.logicCheck.note)}.` : ""}`, "ℹ")
     : "";
   const newTab = `<section id="sec-new" class="section">${secHead(`New problems · ${added.length}`)}${logicNote}${problemCards("new", added, "No new problems since the last check.")}</section>`;
-  const fixedTab = `<section id="sec-fixed" class="section">${secHead(`Fixed since last check · ${fixed.length}`)}${problemCards("fixed", fixed, "Nothing fixed since the last check.", `<span class="badge badge-up">Fixed</span>`)}</section>`;
+  const fixedTab = `<section id="sec-fixed" class="section">${secHead(`Fixed since last check · ${fixed.length}`).replace("</h2>", `${infoTip(fixedInfo(fixed))}</h2>`)}${problemCards("fixed", fixed, "Nothing fixed since the last check.", `<span class="badge badge-up">Fixed</span>`)}</section>`;
   // Old problems: everything in this report that is not new — moved out of "new" by the logic check
   // (same problem / same area changed), still open from the previous report, and back from an older one.
   const oldTab = `<section id="sec-old" class="section">${secHead(`Old problems · ${oldCount}`)}${notice("Problems that were already reported in an earlier check of this product. They are not new in this sprint.", "≡")}${
@@ -376,6 +403,13 @@ ${longest || notice("No problem has stayed open across several checks.", "✓")}
   .spark-label { font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--text-tertiary); }
   .mini-row { padding: 6px 0; border-bottom: 1px solid rgba(26,61,99,0.08); font-size: 14px; } .mini-row:last-child { border-bottom: 0; }
   .mini-id, .muted-note { color: var(--text-tertiary); font-size: 12px; }
+  .info-tip { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; margin-left: 6px; border-radius: 50%; border: 1px solid currentColor; font: italic 600 11px/1 Georgia, serif; color: var(--text-tertiary); cursor: help; vertical-align: middle; }
+  .info-tip:focus { outline: 2px solid var(--paytm); outline-offset: 2px; }
+  .info-pop { display: none; position: absolute; z-index: 50; top: calc(100% + 8px); left: -12px; width: min(340px, calc(100vw - 32px)); padding: 12px 14px; border-radius: 10px; background: var(--bg-panel); color: var(--text-primary); border: 1px solid var(--border); box-shadow: 0 8px 24px rgba(0,0,0,.18); font: normal 400 12.5px/1.5 var(--sans); text-align: left; white-space: normal; }
+  .info-pop ul { margin: 4px 0 8px; padding-left: 18px; }
+  .info-pop li { margin: 2px 0; }
+  .info-tip:hover .info-pop, .info-tip:focus .info-pop, .info-tip:focus-within .info-pop { display: block; }
+  .stat-card:has(.info-tip:hover), .stat-card:has(.info-tip:focus), .sec-head:has(.info-tip:hover), .sec-head:has(.info-tip:focus) { position: relative; z-index: 60; }
   .old-group { font-size: 15px; font-weight: 600; color: var(--text-tertiary); margin: 28px 0 12px; }
   .hot-table { width: 100%; border-collapse: collapse; font-size: 14px; }
   .hot-table th { text-align: left; font-size: 12px; font-weight: 600; color: var(--text-tertiary); padding: 10px 14px; border-bottom: 1px solid var(--border); }
