@@ -3,7 +3,7 @@ import test from "node:test";
 import type { Finding, ModuleSummary, ReportSummary } from "../src/report-summary.ts";
 import { buildMessage } from "../src/send-mail.ts";
 import { renderEmail, subjectOf } from "../src/trajectory-email.ts";
-import { computeTrajectory, matchItems, type ChangedFiles, type Run } from "../src/trajectory.ts";
+import { computeTrajectory, matchItems, sameFinding, type ChangedFiles, type Run } from "../src/trajectory.ts";
 
 const finding = (id: string, severity: Finding["severity"], files: string[], area = id): Finding => ({
   kind: "business-logic",
@@ -142,4 +142,39 @@ test("the email names the workspace when known", () => {
   const named = renderEmail(computeTrajectory(now, [before], allChanged, null, "telco-mobile-apps-mirror-ai-superapp-caribbean-budget"));
   assert.match(named.text, /Workspace: telco-mobile-apps-mirror-ai-superapp-caribbean-budget/);
   assert.doesNotMatch(renderEmail(computeTrajectory(now, [before], allChanged)).text, /Workspace:/);
+});
+
+test("a report of another product (Curaçao) is never the baseline for a Caribbean run", async () => {
+  const { productOf } = await import("../src/trajectory.ts");
+  const branchRun = (folder: string, date: string, branch: string, modules: ModuleSummary[]) => {
+    const r = run(folder, date, modules);
+    r.meta.android = { ...r.meta.android, branch };
+    r.meta.ios = { ...r.meta.ios, branch };
+    return r;
+  };
+  assert.equal(productOf({ date: "", scope: "project", android: { branch: "caribbean/release/sprint-23" } }), "caribbean");
+  assert.equal(productOf({ date: "", scope: "project", android: { branch: "curacao/releases/curacao-main" } }), "curacao");
+  assert.equal(productOf({ date: "", scope: "project", android: { branch: "feature/Sprint-22" } }), "");
+  const caribbean = branchRun("carib-21", "2026-11-18T07:00:00Z", "caribbean/release/sprint-21", [module("pay", [finding("BL-01", "High", ["a.kt"], "Due date source")])]);
+  const curacao = branchRun("curacao", "2026-11-18T11:00:00Z", "curacao/releases/curacao-main", [module("pay", [finding("BL-05", "High", ["b.kt"], "Curaçao only")])]);
+  const now = branchRun("carib-23", "2026-12-07T09:00:00Z", "caribbean/release/sprint-23", [module("pay", [finding("BL-03", "High", ["a.kt"], "Due date source")])]);
+  const trajectory = computeTrajectory(now, [caribbean, curacao], allChanged);
+  assert.equal(trajectory.modules[0].baselineFolder, "carib-21");
+  assert.equal(trajectory.fixed, 0); // the Curaçao-only BL-05 is not a Caribbean fix
+  assert.equal(trajectory.newProblems, 0); // BL-03 is the old BL-01, renumbered
+});
+
+test("reworded rows are the same problem; different endpoints and different security findings are not", () => {
+  const item = (kind: string, area: string, files: string[], extra: Record<string, string> = {}) =>
+    ({ module: "m", id: "X", severity: "Medium", kind, area, files, fingerprint: `${kind}${area}${files}`, weight: 4, big: false, serious: false, ...extra }) as never;
+  // Business logic, reworded and renumbered, same file.
+  assert.equal(sameFinding(item("business-logic", "Voucher failure feedback", ["V.kt"]), item("business-logic", "Voucher redemption failure feedback", ["V.kt"])), true);
+  assert.equal(sameFinding(item("business-logic", "Hosted top-up currency selection", ["T.kt"]), item("business-logic", "Top-up currency selection", ["T.kt"])), true);
+  // API rows: the endpoint decides.
+  assert.equal(sameFinding(item("api-high-risk", "`initiateBillPayment` `HDR`, `BODY`", []), item("api-high-risk", "`initiateBillPayment` `BODY`", [])), true);
+  assert.equal(sameFinding(item("api-high-risk", "`topup`", []), item("api-high-risk", "`voucher-topup`", [])), false);
+  // Security: the category name alone is not enough.
+  assert.equal(sameFinding(item("security", "Client-side trust SEC-01", ["A.kt", "B.swift"]), item("security", "Client-side trust SEC-02", ["C.kt", "D.swift"])), false);
+  assert.equal(sameFinding(item("security", "Sensitive data exposure SEC-01", ["A.kt", "B.swift"]), item("security", "Sensitive data exposure SEC-03", ["A.kt", "B.swift"])), true);
+  assert.equal(sameFinding(item("security", "Cryptography SEC-01", ["A.kt"], { rule: "SR-CRYPTO-001" }), item("security", "Cryptography SEC-04", ["A.kt"], { rule: "SR-NET-002" })), false);
 });

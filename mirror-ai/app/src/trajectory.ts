@@ -61,6 +61,8 @@ export interface Item {
   serious: boolean;
   /** Rule + cited lines, for security findings that carry a rule. */
   ruleKey?: string;
+  /** The security rule (SR-…), when the finding has one. */
+  rule?: string;
 }
 
 /** Files changed between two commits on one platform, or null when unknown. */
@@ -212,6 +214,7 @@ export function itemsOf(module: ModuleSummary): Item[] {
       weight,
       big: serious,
       serious,
+      ...(finding.rule && finding.rule !== "NEW" ? { rule: finding.rule } : {}),
       ...(finding.rule && finding.rule !== "NEW" && finding.locations?.length ? { ruleKey: `${finding.rule}|${finding.locations.join(",")}` } : {}),
     });
   }
@@ -219,7 +222,13 @@ export function itemsOf(module: ModuleSummary): Item[] {
 }
 
 function tokens(text: string): Set<string> {
-  return new Set(text.toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length > 2));
+  // Row IDs (BL-07, SEC-01) are renumbered every run, so they say nothing about sameness.
+  return new Set(text.replace(/\b[a-z]{2,5}-\d+\b/gi, " ").toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length > 2));
+}
+
+/** The endpoint an API row is about: its first `code` token, e.g. initiateBillPayment. */
+function endpointOf(area: string): string {
+  return (/`([^`]+)`/.exec(area)?.[1] ?? area).trim().toLowerCase();
 }
 
 function overlap(left: Set<string>, right: Set<string>): number {
@@ -230,13 +239,26 @@ function overlap(left: Set<string>, right: Set<string>): number {
 }
 
 /** Same finding in two runs: same fingerprint, same security rule at the same lines, or same kind with mostly the same files and wording. */
+/**
+ * Same problem in two runs. Each run rewords and renumbers its rows, so:
+ * - business logic / UI: mostly the same wording, or a shared file and related wording;
+ * - API rows: the same endpoint (`topup` is not `voucher-topup`);
+ * - security rows: their text is only the category ("Client-side trust"), so the rule
+ *   (when both have one) must agree and most cited files must be shared.
+ */
 export function sameFinding(left: Item, right: Item): boolean {
   if (left.kind !== right.kind) return false;
   if (left.fingerprint === right.fingerprint) return true;
   if (left.ruleKey && left.ruleKey === right.ruleKey) return true;
   const files = overlap(new Set(left.files), new Set(right.files));
+  if (left.kind === "security") {
+    if (left.rule && right.rule && left.rule !== right.rule) return false;
+    return files >= 0.5;
+  }
+  if (left.kind.startsWith("api")) return endpointOf(left.area) === endpointOf(right.area);
   const words = overlap(tokens(left.area), tokens(right.area));
-  return files >= 0.5 && words >= 0.5;
+  const sharedFile = left.files.some((file) => right.files.includes(file));
+  return words >= 0.5 || (sharedFile && words >= 0.4);
 }
 
 /** Pairs each current item with at most one earlier item, exact fingerprints first. */
@@ -499,9 +521,20 @@ function wholeAppSince(current: Run, history: Run[]): Trajectory["wholeApp"] {
   return { percent, direction: directionOf(percent), since: full.meta.date, notRechecked };
 }
 
+const GENERIC_BRANCH_ROOTS = new Set(["release", "releases", "feature", "features", "fix", "bugfix", "hotfix", "main", "master", "develop", "dev", "test"]);
+
+/** The product a run audited, from its branch: caribbean/release/sprint-23 → caribbean, curacao/releases/x → curacao; "" when the branch does not say. */
+export function productOf(meta: RunMetaLite): string {
+  const branch = meta.android?.branch ?? meta.branch ?? meta.ios?.branch ?? "";
+  const root = branch.includes("/") ? branch.split("/")[0].toLowerCase() : "";
+  return GENERIC_BRANCH_ROOTS.has(root) ? "" : root;
+}
+
 export function computeTrajectory(current: Run, history: Run[], changedFiles: ChangedFiles, totalSections: number | null = null, workspace: string | null = null): Trajectory {
   const earlier = history
     .filter((run) => run.folder !== current.folder && !(current.meta.sessionId && run.meta.sessionId === current.meta.sessionId))
+    // Only the same product: a Curaçao report filed under the Caribbean app is never a Caribbean baseline.
+    .filter((run) => { const mine = productOf(current.meta); const theirs = productOf(run.meta); return !mine || !theirs || mine === theirs; })
     .sort((a, b) => a.meta.date.localeCompare(b.meta.date));
   const modules = current.summary.modules.map((module) => moduleTrend(module, current.meta, earlier, changedFiles));
   // Miscellaneous stays out of the headline percent; App-wide Security counts, since a security risk anywhere matters.
