@@ -121,6 +121,15 @@ export interface JudgedRow extends ProblemRow {
   reason: string;
 }
 
+/** Where an earlier report described the same problem: its run folder, section and row ID. */
+export interface EarlierRef {
+  folder: string;
+  section: string;
+  id: string;
+  /** The earlier run's session, when known: folder names can repeat across products. */
+  session?: string;
+}
+
 export interface ProblemRow {
   section: string;
   id: string;
@@ -129,6 +138,8 @@ export interface ProblemRow {
   area: string;
   files: string[];
   serious: boolean;
+  /** The earlier finding this is the same problem as (still open, came back, or seen before by the logic check). */
+  earlier?: EarlierRef;
   /** What this problem added to the module's loss (new problems only), so a later reclassification can take it back. */
   loss?: number;
 }
@@ -355,10 +366,16 @@ function baselineFor(key: string, history: Run[], date: string): { run: Run; mod
 }
 
 /** Every earlier finding of this module from runs older than the baseline (to spot problems that came back). */
-function olderItems(key: string, history: Run[], baselineDate: string): Item[] {
+/** Items of this module in runs before the baseline, newest run first, each with where it came from. */
+function olderItems(key: string, history: Run[], baselineDate: string): (Item & { from: EarlierRef })[] {
   return history
     .filter((run) => run.meta.date < baselineDate)
-    .flatMap((run) => run.summary.modules.filter((module) => module.key === key && scored(module)).flatMap(itemsOf));
+    .sort((a, b) => b.meta.date.localeCompare(a.meta.date))
+    .flatMap((run) =>
+      run.summary.modules
+        .filter((module) => module.key === key && scored(module))
+        .flatMap((module) => itemsOf(module).map((item) => ({ ...item, from: { folder: run.folder, section: module.label, id: item.id, ...(run.meta.sessionId ? { session: run.meta.sessionId } : {}) } }))),
+    );
 }
 
 export function platformOf(file: string): "android" | "ios" | "other" {
@@ -447,7 +464,8 @@ export function moduleTrend(current: ModuleSummary, meta: RunMetaLite, history: 
   let newSerious = 0;
   const row = (item: Item): ProblemRow => ({ section: current.label, id: item.id, severity: item.severity, kind: item.kind, area: item.area, files: item.files, serious: item.serious });
   const problems: ModuleTrend["problems"] = { added: [], fixed: [], cameBack: [], stillOpen: [], seenBefore: [], changed: [] };
-  for (const [, now] of pairs) problems.stillOpen.push({ ...row(now), ...openSince(now, current.key, history, meta.date) });
+  for (const [old, now] of pairs)
+    problems.stillOpen.push({ ...row(now), earlier: { folder: base.run.folder, section: base.module.label, id: old.id, ...(base.run.meta.sessionId ? { session: base.run.meta.sessionId } : {}) }, ...openSince(now, current.key, history, meta.date) });
   for (const item of removed) {
     const changed = platformsChanged(item, android, ios);
     gain += item.weight * (changed === true ? 1 : changed === false ? UNTOUCHED_FIX : UNKNOWN);
@@ -459,13 +477,14 @@ export function moduleTrend(current: ModuleSummary, meta: RunMetaLite, history: 
   for (const item of added) {
     const changed = platformsChanged(item, android, ios);
     // Back in a file nobody touched is the checker flickering, not a fix that broke again.
-    const back = changed !== false && older.some((old) => sameFinding(old, item));
+    const backFrom = changed !== false ? older.find((old) => sameFinding(old, item)) : undefined;
+    const back = !!backFrom;
     const factor = changed === true ? 1 : changed === false ? UNTOUCHED_NEW : UNKNOWN;
     const contribution = item.weight * factor * (back ? CAME_BACK : 1);
     loss += contribution;
     if (back) {
       cameBack++;
-      problems.cameBack.push(row(item));
+      problems.cameBack.push({ ...row(item), earlier: backFrom!.from });
     } else if (changed !== false) {
       newProblems++;
       problems.added.push({ ...row(item), loss: contribution });
@@ -691,6 +710,12 @@ function retotal(trajectory: Trajectory): void {
  * product (any section, any type). "existed" leaves the new list (and its score
  * impact is taken back), "changed" moves to its own list; unanswered items stay new.
  */
+/** "<report> · <section> <id>" (a logic-check ref) as an EarlierRef; IDs are BL-/SEC-/UI- numbers or a backticked endpoint. */
+export function earlierRefOf(ref: string | null | undefined): EarlierRef | undefined {
+  const match = /^(.+?) · (.+?) ((?:BL|SEC|UI)-\d+[a-z]*|`.*)$/.exec(ref ?? "");
+  return match ? { folder: match[1], section: match[2], id: match[3] } : undefined;
+}
+
 export async function refineWithLogic(
   trajectory: Trajectory,
   currentMarkdown: string,
@@ -743,7 +768,8 @@ export async function refineWithLogic(
     if (index < 0) continue;
     module.problems.added.splice(index, 1);
     module.newProblems = Math.max(0, module.newProblems - 1);
-    const judged = { ...row, previous: answer.previous, logicNow: answer.logicNow, reason: answer.reason };
+    const earlier = answer.verdict === "existed" ? earlierRefOf(answer.previous) : undefined;
+    const judged = { ...row, ...(earlier ? { earlier } : {}), previous: answer.previous, logicNow: answer.logicNow, reason: answer.reason };
     if (answer.verdict === "existed") {
       module.loss -= row.loss ?? 0;
       if (row.serious) module.newSerious = Math.max(0, module.newSerious - 1);

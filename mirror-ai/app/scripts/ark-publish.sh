@@ -111,8 +111,21 @@ trend_report() {
   node --experimental-strip-types "$APP/src/trajectory.ts" --current "$dest" --history "reports/$APP_ID" --workspace "$ws" \
       --android-repo "${MIRROR_AI_ANDROID_PATH:-}" --ios-repo "${MIRROR_AI_IOS_PATH:-}" \
       --modules-index "$ART/modules-index.json" --out "$dest/trajectory.json" >&2 \
+    && { same_wording "$dest" || true; } \
     && node --experimental-strip-types "$APP/src/trend-report.ts" "$dest/trajectory.json" --out "$dest/trend-report.html" \
     && cp "$dest/trajectory.json" "$dest/trend-report.html" "$ART/"
+}
+
+# An old problem (still open, came back, seen before) keeps the heading and description it had in
+# the earlier report, so it never reads like a new finding; loose matches only after the logic check
+# confirms them. Rewrites the report in the run folder and in the artifacts (a retry copies from there).
+same_wording() {
+  local dest="$1"
+  node --experimental-strip-types "$APP/src/same-wording.ts" --current "$dest" --history "reports/$APP_ID" --trajectory "$dest/trajectory.json" >&2 || return 1
+  local f
+  for f in parity-report.md parity-report.ui.md parity-report.html parity-report.pdf summary.json; do
+    [ -f "$dest/$f" ] && cp "$dest/$f" "$ART/$f"
+  done
 }
 
 # One attempt: start from the branch tip, commit the run folder, then rebuild the

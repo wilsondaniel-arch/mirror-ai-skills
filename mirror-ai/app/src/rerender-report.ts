@@ -7,7 +7,7 @@
  *
  * <run-dir> holds parity-report.md (and the .html it replaces).
  */
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { markdownToHtml } from "./markdown-html.ts";
@@ -34,14 +34,12 @@ export function dropHardcodedCopy(markdown: string): { markdown: string; removed
   return { markdown: out.join("\n").replace(/\n{3,}/g, "\n\n"), removed };
 }
 
-export async function main(argv: string[]): Promise<number> {
-  const dir = argv.find((arg) => !arg.startsWith("--"));
-  if (!dir || !existsSync(path.join(dir, "parity-report.md")) || !argv.includes("--drop-hardcoded-copy")) {
-    console.error("Usage: node src/rerender-report.ts <run-dir> --drop-hardcoded-copy");
-    return 1;
-  }
+/**
+ * Writes parity-report.md, and rebuilds the HTML, the PDF (when Chrome is there; otherwise the old
+ * PDF is removed so it cannot disagree) and summary.json from it, as the audit renders them.
+ */
+export async function rebuildReport(dir: string, markdown: string): Promise<string> {
   const mdFile = path.join(dir, "parity-report.md");
-  const { markdown, removed } = dropHardcodedCopy(readFileSync(mdFile, "utf8"));
   writeFileSync(mdFile, markdown);
   const htmlFile = path.join(dir, "parity-report.html");
   const oldTitle = existsSync(htmlFile) ? /<title>([^<]*)<\/title>/.exec(readFileSync(htmlFile, "utf8"))?.[1] : undefined;
@@ -56,9 +54,21 @@ export async function main(argv: string[]): Promise<number> {
     writeFileSync(pdfFile, await renderReportPdf(chrome, documentHtml));
     pdfNote = "PDF rebuilt";
   } else if (existsSync(pdfFile)) {
-    (await import("node:fs")).unlinkSync(pdfFile);
+    unlinkSync(pdfFile);
   }
   writeFileSync(path.join(dir, "summary.json"), `${JSON.stringify(summarizeReport(markdown), null, 2)}\n`);
+  return pdfNote;
+}
+
+export async function main(argv: string[]): Promise<number> {
+  const dir = argv.find((arg) => !arg.startsWith("--"));
+  if (!dir || !existsSync(path.join(dir, "parity-report.md")) || !argv.includes("--drop-hardcoded-copy")) {
+    console.error("Usage: node src/rerender-report.ts <run-dir> --drop-hardcoded-copy");
+    return 1;
+  }
+  const mdFile = path.join(dir, "parity-report.md");
+  const { markdown, removed } = dropHardcodedCopy(readFileSync(mdFile, "utf8"));
+  const pdfNote = await rebuildReport(dir, markdown);
   console.error(`Removed ${removed} hard-coded copy section(s); HTML and summary.json rebuilt; ${pdfNote}.`);
   return 0;
 }

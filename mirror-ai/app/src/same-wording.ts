@@ -1,0 +1,278 @@
+/**
+ * A problem that is still there must read the same as last time. Each run words,
+ * titles and numbers its findings afresh, so a problem the trend knows is old
+ * (still open, came back, or found by the logic check in an earlier report) can
+ * show up with a new heading and description and look like a new finding.
+ *
+ * This copies the earlier report's wording into the current report for those
+ * rows: the heading and description cells come from the earlier row, while the
+ * row ID, severity, confidence, platform, counts and contract state stay as found
+ * now, and cited line numbers are refreshed to where the code is now.
+ *
+ *   node src/same-wording.ts --current <run dir> --history <reports/<app> dir> --trajectory <trajectory.json>
+ *
+ * Rewrites parity-report.md, rebuilds summary.json and the report UI (parity-report.html,
+ * .ui.md and .pdf when Chrome is there, as the audit renders them), and
+ * updates the areas of those rows in trajectory.json so the trend report uses
+ * the same headings.
+ */
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { main as renderReportUi } from "./report-ui.ts";
+import { summarizeReport, type ReportSummary } from "./report-summary.ts";
+import { claudeJudge, type JudgeFn, type JudgeItem } from "./logic-judge.ts";
+import { itemsOf, type EarlierRef, type ProblemRow, type Trajectory } from "./trajectory.ts";
+
+/** Columns that describe what is found now, so they are never copied from the earlier row. */
+const KEEP_CURRENT = /^(id|severity|confidence|platform|matched|divergent|contract|drift|join key)$/i;
+
+const FILE_REF = /([A-Za-z0-9_./+-]+\.(?:kt|kts|swift|java|xml|plist|gradle|json|m|h)):(\d+(?:-\d+)?)/g;
+
+interface TableRow {
+  section: string;
+  id: string;
+  header: string[];
+  cells: string[];
+  line: number;
+}
+
+/** Cells of a Markdown table row; escaped pipes (\|) stay inside their cell. */
+export function cellsOf(line: string): string[] {
+  const inner = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  return inner.split(/(?<!\\)\|/).map((cell) => cell.trim());
+}
+
+const idOf = (cell: string) => cell.replace(/\*/g, "").trim();
+const isDivider = (line: string | undefined) => !!line && /^\|\s*:?-{3,}/.test(line.trim());
+
+/** Every table row of a parity report with its section, table header and row ID. */
+export function tableRows(markdown: string): TableRow[] {
+  const lines = markdown.split("\n");
+  const rows: TableRow[] = [];
+  let section = "";
+  let header: string[] | null = null;
+  lines.forEach((line, index) => {
+    const heading = /^# Business logic audit — (.+)$/.exec(line);
+    if (heading) {
+      section = heading[1].trim();
+      header = null;
+      return;
+    }
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("|")) {
+      header = null;
+      return;
+    }
+    if (isDivider(lines[index + 1])) {
+      header = cellsOf(trimmed);
+      return;
+    }
+    if (isDivider(trimmed) || !header || !section) return;
+    const cells = cellsOf(trimmed);
+    if (cells.length !== header.length) return;
+    rows.push({ section, id: idOf(cells[0]), header, cells, line: index });
+  });
+  return rows;
+}
+
+/** Earlier cell text with its `file:line` citations moved to the lines the current row cites for the same file. */
+export function refreshLines(earlierCell: string, currentRow: string[]): string {
+  const now = new Map<string, string>();
+  const byName = new Map<string, string[]>();
+  for (const cell of currentRow)
+    for (const match of cell.matchAll(FILE_REF)) {
+      if (!now.has(match[1])) now.set(match[1], match[2]);
+      const name = path.basename(match[1]);
+      byName.set(name, [...(byName.get(name) ?? []), match[2]]);
+    }
+  return earlierCell.replace(FILE_REF, (whole, file: string, lines: string) => {
+    const exact = now.get(file);
+    if (exact) return `${file}:${exact}`;
+    const sameName = byName.get(path.basename(file));
+    return sameName && sameName.length === 1 ? `${file}:${sameName[0]}` : `${file}:${lines}`;
+  });
+}
+
+export interface WordingLink {
+  section: string;
+  id: string;
+  earlier: EarlierRef;
+  /** Already confirmed the same problem by the logic check (seen before). */
+  verified?: boolean;
+}
+
+const words = (text: string) => new Set(text.toLowerCase().replace(/`[^`]*`/g, " ").match(/[a-z]{3,}/g) ?? []);
+function jaccard(a: string, b: string): number {
+  const x = words(a);
+  const y = words(b);
+  if (!x.size || !y.size) return 0;
+  let shared = 0;
+  for (const word of x) if (y.has(word)) shared++;
+  return shared / (x.size + y.size - shared);
+}
+/** The row's title column (Business Area, Screen, …): the first column that is neither ID nor kept current. */
+const titleIndex = (header: string[]) => header.findIndex((column, index) => index > 0 && !KEEP_CURRENT.test(column.replace(/\*/g, "").trim()) && !/^(rule|domain|masvs)$/i.test(column.trim()));
+/** Clearly the same finding without asking: the same API endpoint, or titles that mostly agree. */
+function obviouslySame(target: TableRow, source: TableRow): boolean {
+  if (target.cells[0].startsWith("`")) return target.cells[0] === source.cells[0];
+  const title = titleIndex(target.header);
+  return title > 0 && /^(business area|screen)$/i.test(target.header[title].trim()) && jaccard(target.cells[title], source.cells[title]) >= 0.6;
+}
+
+/**
+ * Rewrites the linked rows of the current report with the earlier wording. Rows
+ * are only rewritten when both tables have the same columns.
+ */
+export async function keepEarlierWording(
+  current: string,
+  earlier: (ref: EarlierRef) => string | null,
+  links: WordingLink[],
+  judge: JudgeFn | null = claudeJudge(),
+): Promise<{ markdown: string; kept: WordingLink[]; unconfirmed: number }> {
+  const lines = current.split("\n");
+  const nowRows = tableRows(current);
+  const parsed = new Map<string, TableRow[]>();
+  const kept: WordingLink[] = [];
+  const done = new Set<number>();
+  const planned: { link: WordingLink; target: TableRow; source: TableRow }[] = [];
+  for (const link of links) {
+    const target = nowRows.find((row) => row.section === link.section && row.id === link.id && !done.has(row.line));
+    if (!target) continue;
+    const key = `${link.earlier.folder}|${link.earlier.session ?? ""}`;
+    if (!parsed.has(key)) {
+      const markdown = earlier(link.earlier);
+      parsed.set(key, markdown ? tableRows(markdown) : []);
+    }
+    const source = parsed.get(key)!.find((row) => row.section === link.earlier.section && row.id === link.earlier.id && row.header.join("|") === target.header.join("|"));
+    if (!source || done.has(target.line)) continue;
+    done.add(target.line);
+    planned.push({ link, target, source });
+  }
+  // Loose matches (a shared file and a few words) are only reworded when the logic check confirms
+  // they are the same problem; a wrong pairing must never put earlier text on a different finding.
+  const ask: JudgeItem[] = planned
+    .filter(({ link, target, source }) => !link.verified && !obviouslySame(target, source))
+    .map(({ link, target, source }) => ({
+      key: `${link.section} ${link.id}`,
+      severity: "",
+      type: "",
+      now: lines[target.line].slice(0, 1400),
+      candidates: [{ ref: `${link.earlier.folder} · ${link.earlier.section} ${link.earlier.id}`, text: `| ${source.cells.join(" | ")} |`.slice(0, 900) }],
+    }));
+  let confirmed = new Set<string>();
+  if (ask.length && judge) {
+    try {
+      confirmed = new Set([...(await judge(ask)).values()].filter((answer) => answer.verdict === "existed").map((answer) => answer.key));
+    } catch {
+      /* no logic check: loose matches keep their current wording */
+    }
+  }
+  const asked = new Set(ask.map((item) => item.key));
+  let unconfirmed = 0;
+  for (const { link, target, source } of planned) {
+    const key = `${link.section} ${link.id}`;
+    if (asked.has(key) && !confirmed.has(key)) {
+      unconfirmed++;
+      continue;
+    }
+    const cells = target.header.map((column, index) =>
+      index === 0 || KEEP_CURRENT.test(column.replace(/\*/g, "").trim()) ? target.cells[index] : refreshLines(source.cells[index], target.cells),
+    );
+    if (cells.every((cell, index) => cell === target.cells[index])) continue;
+    lines[target.line] = `| ${cells.join(" | ")} |`;
+    kept.push(link);
+  }
+  return { markdown: lines.join("\n"), kept, unconfirmed };
+}
+
+/** Old rows of the trend: still open, came back, and seen before by the logic check. */
+export function wordingLinks(trajectory: Trajectory): WordingLink[] {
+  const links: WordingLink[] = [];
+  for (const module of trajectory.modules) {
+    for (const row of [...module.problems.stillOpen, ...module.problems.cameBack]) if (row.earlier) links.push({ section: row.section, id: row.id, earlier: row.earlier });
+    for (const row of module.problems.seenBefore ?? []) if (row.earlier) links.push({ section: row.section, id: row.id, earlier: row.earlier, verified: true });
+  }
+  return links;
+}
+
+/** The parity-report.md of an earlier run in reports/<app>: same session first, then the folder name. */
+export function earlierReader(historyDir: string): (ref: EarlierRef) => string | null {
+  const runs = existsSync(historyDir)
+    ? readdirSync(historyDir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => {
+          const dir = path.join(historyDir, entry.name);
+          let meta: { folder?: string; sessionId?: string } = {};
+          try {
+            meta = JSON.parse(readFileSync(path.join(dir, "run.json"), "utf8"));
+          } catch {
+            /* no run.json */
+          }
+          return { dir, name: entry.name, folder: meta.folder ?? entry.name, session: meta.sessionId };
+        })
+        .filter((run) => existsSync(path.join(run.dir, "parity-report.md")))
+    : [];
+  return (ref) => {
+    const run =
+      (ref.session && runs.find((candidate) => candidate.session === ref.session)) ||
+      runs.find((candidate) => candidate.name === ref.folder) ||
+      runs.find((candidate) => candidate.folder === ref.folder);
+    return run ? readFileSync(path.join(run.dir, "parity-report.md"), "utf8") : null;
+  };
+}
+
+/** After the rewrite, the trend rows take the areas of the rebuilt summary, so both reports use the same headings. */
+export function syncAreas(trajectory: Trajectory, summary: ReportSummary): void {
+  const areas = new Map<string, string>();
+  for (const module of summary.modules) for (const item of itemsOf(module)) areas.set(`${module.label}|${item.id}`, item.area);
+  for (const module of trajectory.modules)
+    for (const list of [module.problems.stillOpen, module.problems.cameBack, module.problems.seenBefore ?? []] as ProblemRow[][])
+      for (const row of list) {
+        const area = areas.get(`${row.section}|${row.id}`);
+        if (row.earlier && area) row.area = area;
+      }
+  for (const row of trajectory.longestOpen ?? []) {
+    const area = areas.get(`${row.section}|${row.id}`);
+    if (row.earlier && area) row.area = area;
+  }
+}
+
+export async function main(argv: string[]): Promise<number> {
+  const arg = (name: string) => {
+    const index = argv.indexOf(name);
+    return index >= 0 ? argv[index + 1] : undefined;
+  };
+  const currentDir = arg("--current");
+  const historyDir = arg("--history");
+  const trajectoryFile = arg("--trajectory");
+  if (!currentDir || !historyDir || !trajectoryFile) {
+    console.error("usage: same-wording.ts --current <run dir> --history <reports/<app> dir> --trajectory <trajectory.json>");
+    return 2;
+  }
+  const mdFile = path.join(currentDir, "parity-report.md");
+  if (!existsSync(mdFile) || !existsSync(trajectoryFile)) {
+    console.error("same-wording: parity-report.md or trajectory.json missing; nothing changed");
+    return 0;
+  }
+  const trajectory = JSON.parse(readFileSync(trajectoryFile, "utf8")) as Trajectory;
+  const useJudge = !/^(off|0|false|no)$/i.test(process.env.MIRROR_AI_TREND_LOGIC ?? "");
+  const { markdown, kept, unconfirmed } = await keepEarlierWording(readFileSync(mdFile, "utf8"), earlierReader(historyDir), wordingLinks(trajectory), useJudge ? claudeJudge() : null);
+  if (unconfirmed) console.error(`same-wording: ${unconfirmed} loose match(es) not confirmed by the logic check keep their current wording`);
+  if (kept.length === 0) {
+    console.error("same-wording: no old problem needed its earlier wording");
+    return 0;
+  }
+  writeFileSync(mdFile, markdown);
+  const summary = summarizeReport(markdown);
+  writeFileSync(path.join(currentDir, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`);
+  const pdf = path.join(currentDir, "parity-report.pdf");
+  await renderReportUi([currentDir, "--out", path.join(currentDir, "parity-report.html"), "--md", path.join(currentDir, "parity-report.ui.md"), ...(existsSync(pdf) ? ["--pdf", pdf] : [])]);
+  syncAreas(trajectory, summary);
+  writeFileSync(trajectoryFile, `${JSON.stringify(trajectory, null, 2)}\n`);
+  console.error(`same-wording: ${kept.length} old problem(s) now read as in the earlier report; report and summary.json rebuilt.`);
+  return 0;
+}
+
+const entry = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : "";
+if (import.meta.url === entry) process.exitCode = await main(process.argv.slice(2));
