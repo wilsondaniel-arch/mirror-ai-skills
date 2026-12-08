@@ -8,7 +8,7 @@
 import { readFileSync, writeFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { APP_NAMES } from "./reports-home.ts";
-import type { ModuleTrend, Trajectory } from "./trajectory.ts";
+import { oldProblemsCount, type ModuleTrend, type Trajectory } from "./trajectory.ts";
 
 export interface Email {
   subject: string;
@@ -121,7 +121,7 @@ function numberRows(trajectory: Trajectory): Row[] {
     { label: "Health score", value: `${trajectory.healthBefore ?? "—"} → ${trajectory.healthAfter ?? "—"}`, note: "(out of 100)" },
     { label: "New problems", value: `${trajectory.newProblems}`, note: "(came with recent code changes)" },
     { label: "Problems fixed", value: `${trajectory.fixed}` },
-    { label: "Old problems", value: `${trajectory.cameBack + (trajectory.seenBefore ?? 0) + (trajectory.changedProblems ?? 0)}`, note: "(already reported before)" },
+    { label: "Old problems", value: `${oldProblemsCount(trajectory)}`, note: "(already reported before)" },
     { label: "Serious security", value: `${trajectory.newSerious}`, note: "new" },
     { label: "Big issues open", value: `${trajectory.bigOpen}`, note: bigNote },
   ];

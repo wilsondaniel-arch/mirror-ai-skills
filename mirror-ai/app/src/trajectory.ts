@@ -557,6 +557,14 @@ export function productOf(meta: RunMetaLite): string {
   return GENERIC_BRANCH_ROOTS.has(root) ? "" : root;
 }
 
+/** Problems in this report that are not new: moved out of "new" by the logic check, still open from the previous report, or back from an older one. */
+export function oldProblemsCount(trajectory: Trajectory): number {
+  return trajectory.modules.reduce(
+    (sum, module) => sum + (module.problems.seenBefore?.length ?? 0) + (module.problems.changed?.length ?? 0) + module.problems.stillOpen.length + module.problems.cameBack.length,
+    0,
+  );
+}
+
 export function computeTrajectory(current: Run, history: Run[], changedFiles: ChangedFiles, totalSections: number | null = null, workspace: string | null = null): Trajectory {
   const earlier = history
     .filter((run) => run.folder !== current.folder && !(current.meta.sessionId && run.meta.sessionId === current.meta.sessionId))
