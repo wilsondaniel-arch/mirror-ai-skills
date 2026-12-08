@@ -52,7 +52,6 @@ function infoTip(html: string): string {
 
 const countBy = (values: string[]) =>
   [...values.reduce((map, value) => map.set(value, (map.get(value) ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1]);
-const topList = (values: string[], max = 3) => countBy(values).slice(0, max).map(([name, n]) => `${esc(name)} (${n})`).join(", ");
 
 /** How "fixed" is decided, plus what this run fixed most, by security pattern, API endpoint and logic section. */
 function fixedInfo(fixed: ProblemRow[]): string {
@@ -61,14 +60,18 @@ function fixedInfo(fixed: ProblemRow[]): string {
   const logic = fixed.filter((row) => row.kind === "business-logic" || row.kind === "ui");
   const pattern = (row: ProblemRow) => row.area.replace(/\s+(SEC|BL|UI)-\d+[a-z]*$/i, "").replace(/\s+App-wide$/i, "").trim();
   const endpoint = (row: ProblemRow) => (/`([^`]+)`/.exec(row.area)?.[1] ?? row.area).trim();
-  const examples = [
-    security.length ? `<li><b>Security · ${security.length}</b>: ${topList(security.map(pattern))}</li>` : "",
-    api.length ? `<li><b>API · ${api.length}</b>: ${topList(api.map(endpoint))}</li>` : "",
-    logic.length ? `<li><b>Business logic / UI · ${logic.length}</b>: most in ${topList(logic.map((row) => row.section).filter((name) => name && name !== "None"))}</li>` : "",
-  ].join("");
+  // One plain sentence of the strongest fixes: top security patterns, API endpoints and logic sections.
+  const join = (parts: string[]) => (parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`);
+  const top = (values: string[], max: number) => countBy(values.filter((name) => name && name !== "None")).slice(0, max);
+  const highlights = [
+    ...top(security.map(pattern), 2).map(([name, n]) => `<b>${n} ${esc(name)}</b> security ${n === 1 ? "issue" : "issues"}`),
+    ...top(api.map(endpoint), 1).map(([name, n]) => `<b>${n} <code>${esc(name)}</code></b> API ${n === 1 ? "problem" : "problems"}`),
+    ...top(logic.map((row) => row.section), 2).map(([name, n]) => `<b>${n} ${esc(name)}</b> logic ${n === 1 ? "problem" : "problems"}`),
+  ];
+  const summary = highlights.length ? `<p class="info-lead">Current app performed well in fixing ${join(highlights)}.</p>` : "";
   return `<b>Fixed</b> = in the last report, not found now. A last-report problem counts as still there if it matches a current one by:
 <ul><li><b>Fingerprint</b>: same section, type and files</li><li><b>Security</b>: same rule, mostly the same files</li><li><b>API</b>: same endpoint</li><li><b>Logic / UI</b>: mostly the same wording, or a shared file plus related wording (row IDs are ignored)</li></ul>${
-    examples ? `<b>This run fixed most</b><ul>${examples}</ul>` : ""
+    summary
   }`;
 }
 
@@ -406,6 +409,8 @@ ${longest || notice("No problem has stayed open across several checks.", "✓")}
   .info-tip { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; margin-left: 6px; border-radius: 50%; border: 1px solid currentColor; font: italic 600 11px/1 Georgia, serif; color: var(--text-tertiary); cursor: help; vertical-align: middle; }
   .info-tip:focus { outline: 2px solid var(--paytm); outline-offset: 2px; }
   .info-pop { display: none; position: absolute; z-index: 50; top: calc(100% + 8px); left: -12px; width: min(340px, calc(100vw - 32px)); padding: 12px 14px; border-radius: 10px; background: var(--bg-panel); color: var(--text-primary); border: 1px solid var(--border); box-shadow: 0 8px 24px rgba(0,0,0,.18); font: normal 400 12.5px/1.5 var(--sans); text-align: left; white-space: normal; }
+  .info-lead { margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--border); }
+  .info-pop code { font: 11.5px var(--mono); }
   .info-pop ul { margin: 4px 0 8px; padding-left: 18px; }
   .info-pop li { margin: 2px 0; }
   .info-tip:hover .info-pop, .info-tip:focus .info-pop, .info-tip:focus-within .info-pop { display: block; }
