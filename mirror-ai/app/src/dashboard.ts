@@ -39,6 +39,16 @@ export interface RunMeta {
   prUrl?: string;
   /** The opt-in security skill ran: the report has Security Analysis sections. */
   security?: boolean;
+  /** New-code audit: only code added since the base branch was audited (per platform: base, common commit, changed files and lines). */
+  diff?: { android: RunDiffSide; ios: RunDiffSide };
+}
+
+export interface RunDiffSide {
+  base: string;
+  mergeBase: string;
+  head: string;
+  files: number;
+  lines: number;
 }
 
 /** A module is stale when its last complete audit is older than this. */

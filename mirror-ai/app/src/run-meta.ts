@@ -18,6 +18,7 @@ import type { RunMeta } from "./dashboard.ts";
 import { reportFolderName } from "./reports-home.ts";
 import { branchLabel } from "./branch-label.ts";
 import { securityEnabled } from "./security-scope.ts";
+import { diffScope, diffSummary } from "./diff-scope.ts";
 
 export const REPORTS_WEB_DEFAULT = "https://bitbucket.org/paytmteam/superapp-workspace";
 
@@ -134,7 +135,14 @@ export function buildRunMeta(input: {
   const session = env.WORKSPACE_ROOT ? path.basename(env.WORKSPACE_ROOT) : "";
   const who = generatedBy(env);
   const security = securityEnabled(env);
-  const folder = reportFolderName(app, { scope, modules, generatedBy: who, date: now.toISOString(), security });
+  let diff: RunJson["diff"];
+  try {
+    const found = diffScope(input.androidPath, input.iosPath, env);
+    if (found) diff = diffSummary(found);
+  } catch {
+    /* the audit itself reported the base-branch problem */
+  }
+  const folder = reportFolderName(app, { scope, modules, generatedBy: who, date: now.toISOString(), security, ...(diff ? { diff } : {}) });
   const branchRef = reportsBranch(app, env);
   const web = (env.MIRROR_AI_REPORTS_WEB?.trim() || REPORTS_WEB_DEFAULT).replace(/\/+$/, "");
   return {
@@ -148,6 +156,7 @@ export function buildRunMeta(input: {
     ios: { branch: auditedBranch(input.iosPath, env.MIRROR_AI_IOS_BRANCH || env.MIRROR_AI_BRANCH), commit: git(input.iosPath, ["rev-parse", "HEAD"]), ...repoField(input.iosPath) },
     ...(session ? { sessionId: session } : {}),
     ...(security ? { security: true } : {}),
+    ...(diff ? { diff } : {}),
     generatedBy: who,
     folder,
     branchRef,

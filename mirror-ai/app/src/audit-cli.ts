@@ -2,7 +2,8 @@ import { mkdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { auditModules, estimateBudget, pickRunner } from "./audit.ts";
-import { budgetStatus } from "./budget-audit.ts";
+import { budgetStatus, changedSources, newCodeClaims } from "./budget-audit.ts";
+import { diffScope } from "./diff-scope.ts";
 import { markdownToHtml } from "./markdown-html.ts";
 import { exportReport, projectFolderName } from "./report-export.ts";
 import { cloneRepository, validateBranch } from "./clone.ts";
@@ -136,6 +137,40 @@ export async function main(argv: string[]): Promise<number> {
     if (security) {
       defs.push(security);
       note(`App-wide Security: ${security.files?.android.length ?? 0} Android and ${security.files?.ios.length ?? 0} iOS security file(s).`);
+    }
+  }
+  // New-code audit: only sections with changed files are audited and reported.
+  const newCode = diffScope(checkouts.androidPath, checkouts.iosPath);
+  if (newCode) {
+    for (const [name, repo] of [["Android", newCode.android], ["iOS", newCode.ios]] as const) {
+      note(repo.base ? `New-code audit, ${name}: ${repo.files.size} changed file(s), ${repo.addedLines} new line(s) since ${repo.base} (common commit ${repo.mergeBase.slice(0, 10)}).` : `New-code audit, ${name}: no base branch, whole code.`);
+    }
+    // Changed code no module's changes are about (a banner call added to a shared API list) goes to Miscellaneous.
+    const claimed = { android: new Set<string>(), ios: new Set<string>() };
+    const skipped: typeof defs = [];
+    for (const def of defs.filter((item) => !item.files)) {
+      const claims = newCodeClaims(def, checkouts.androidPath, checkouts.iosPath, newCode);
+      claims.android.forEach((file) => claimed.android.add(file));
+      claims.ios.forEach((file) => claimed.ios.add(file));
+      if (claims.android.length + claims.ios.length === 0) skipped.push(def);
+    }
+    const misc = defs.find((def) => def.id === MISC_MODULE_ID);
+    if (misc?.files) {
+      const orphans = (root: string, files: Map<string, [number, number][]>, taken: Set<string>) => changedSources(root, files).filter((file) => !taken.has(file));
+      misc.files = {
+        android: [...new Set([...misc.files.android, ...orphans(checkouts.androidPath, newCode.android.files, claimed.android)])],
+        ios: [...new Set([...misc.files.ios, ...orphans(checkouts.iosPath, newCode.ios.files, claimed.ios)])],
+      };
+    }
+    for (const def of defs.filter((item) => item.files)) {
+      const claims = newCodeClaims(def, checkouts.androidPath, checkouts.iosPath, newCode);
+      if (claims.android.length + claims.ios.length === 0) skipped.push(def);
+    }
+    for (const def of skipped) defs.splice(defs.indexOf(def), 1);
+    if (skipped.length) note(`No new code, not audited: ${skipped.map((def) => def.label).join(", ")}.`);
+    if (defs.length === 0) {
+      console.error("New-code audit: no section has new code since the base branch, so there is nothing to audit.");
+      return 1;
     }
   }
   if (argv.includes("--estimate")) {

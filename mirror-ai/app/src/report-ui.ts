@@ -13,7 +13,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { markdownToHtml } from "./markdown-html.ts";
-import { branchLabel } from "./branch-label.ts";
+import { branchLabel, newCodeLabel } from "./branch-label.ts";
 import { scrubCommits } from "./no-commit.ts";
 
 const projectRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -23,6 +23,8 @@ type Block = { kind: "table"; table: Table } | { kind: "text"; text: string } | 
 type Section = { title: string; blocks: Block[] };
 export type Module = { name: string; key: string; intro: Block[]; sections: Section[] };
 export type RunMeta = {
+  /** New-code audit: "new code since <base>". */
+  newCodeSince?: string;
   branch?: string;
   androidBranch?: string;
   iosBranch?: string;
@@ -893,7 +895,7 @@ export function renderReportUi(input: string, opts: { title?: string; meta?: Run
   const { preamble, modules } = parseReport(markdown);
   const views = modules.map(buildView);
   const meta = opts.meta ?? {};
-  const sprint = branchLabel(metaBranch(meta), { short: true, fallback: "parity audit" });
+  const sprint = [branchLabel(metaBranch(meta), { short: true, fallback: "parity audit" }), meta.newCodeSince].filter(Boolean).join(" · ");
   const nameList = modules.map((m) => m.name);
   const title = opts.title ?? `${nameList.length <= 3 ? nameList.join(" + ") : `${nameList.length}-module`} Business Logic Audit`;
 
@@ -967,7 +969,7 @@ export function renderReportUi(input: string, opts: { title?: string; meta?: Run
   const css = readFileSync(path.join(projectRoot, "public/report-ui.css"), "utf8");
   const extraCss = REPORT_EXTRA_CSS + OVERVIEW_CSS;
   const overview = overviewSection(title, overviewRows);
-  const metaLine = [meta.market, branchLabel(metaBranch(meta)), meta.date].filter(Boolean).join(" · ");
+  const metaLine = [meta.market, branchLabel(metaBranch(meta)), meta.newCodeSince, meta.date].filter(Boolean).join(" · ");
   const first = views[0]?.mod.key ?? "";
   const script = `
 const MODS = ${JSON.stringify(cfg)};
@@ -1204,6 +1206,7 @@ function readMeta(dir: string): RunMeta {
     meta.branch = run.branch ?? run.meta?.branch;
     meta.androidBranch = run.android?.branch;
     meta.iosBranch = run.ios?.branch;
+    meta.newCodeSince = newCodeLabel(run) || undefined;
     meta.market = run.market ?? run.app;
     meta.android = (run.androidCommit ?? run.android?.commit ?? "").slice(0, 7) || undefined;
     meta.ios = (run.iosCommit ?? run.ios?.commit ?? "").slice(0, 7) || undefined;

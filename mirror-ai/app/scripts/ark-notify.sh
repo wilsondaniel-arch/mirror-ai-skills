@@ -30,6 +30,13 @@ BRANCH="$(json "$ART/publish.json" branch)"
 [ -n "$APP_ID" ] || APP_ID="$(node --experimental-strip-types -e 'const {appIdForMarket}=await import(process.argv[1]+"/src/run-meta.ts");const r=JSON.parse(require("node:fs").readFileSync(process.argv[2],"utf8"));process.stdout.write(appIdForMarket(r.market||r.app||""))' "$APP" "$ART/run.json")"
 BRANCH="${BRANCH:-${MIRROR_AI_REPORTS_BRANCH:-mirror-ai-reports}}"
 
+# A new-code audit has no trend to score: say so and stop (the stage is then "skipped", not failed).
+if node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.exit(r.diff&&(r.diff.android?.base||r.diff.ios?.base)?0:1)' "$ART/run.json" 2>/dev/null; then
+  node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({status:"skipped",reason:"new-code audit: the trend email covers whole-code audits only",subject:""},null,2)+"\n")' "$ART/notify.json"
+  echo "notify: skipped (new-code audit)"
+  exit 0
+fi
+
 # ark-publish.sh already wrote trajectory.json (and trend-report.html) when it ran: reuse it,
 # so the email and the published trend report agree.
 if [ ! -f "$ART/trajectory.json" ]; then

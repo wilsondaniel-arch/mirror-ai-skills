@@ -1,4 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
+import { diffIdentity } from "./diff-scope.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
@@ -364,7 +365,8 @@ export function reportIdentity(request: AuditRequest, def: ModuleDef, pass: Audi
     label: pass.id === "logic" ? def.label : `${def.label} · ${pass.title}`,
     // The hard-coded copy check off gives a different report: never reuse a section saved with it on.
     // (In the prompts fingerprint, not in runner: runner also picks HOW Claude is called.)
-    prompts: promptsFingerprint(`${pass.id}\u0000${spec}${hardcodedCopyEnabled() ? "" : "\u0000no-hardcoded-copy"}`),
+    // A new-code audit reads other code and keeps other findings: never mix its sections with a whole-code audit's.
+    prompts: promptsFingerprint(`${pass.id}\u0000${spec}${hardcodedCopyEnabled() ? "" : "\u0000no-hardcoded-copy"}${diffIdentity(request.androidPath, request.iosPath)}`),
     runner,
     effort: identityEffort(runner, request),
     model: resolveAuditModel(runner, request),

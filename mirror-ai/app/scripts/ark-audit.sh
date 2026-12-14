@@ -20,6 +20,9 @@
 #                                      (override the path with MIRROR_AI_SCOPE_FILE)
 #   MIRROR_AI_SECURITY=1               add the opt-in security skill: a Security Analysis section per
 #                                      module and one App-wide Security section (off by default)
+#   MIRROR_AI_BASE_BRANCH              new-code audit: only what the branch adds since this base (as a PR into it);
+#                                      MIRROR_AI_ANDROID_BASE_BRANCH / _IOS_BASE_BRANCH per platform; or a line
+#                                      in <out_dir>/audit-base.txt (the Ark flow writes it from its base branch input)
 #   MIRROR_AI_HARDCODED_COPY=off       leave out the hard-coded strings check (also: a line
 #                                      "no-hardcoded-strings" in audit-skills.txt, which the flow
 #                                      writes when its hardcoded_strings input is "no")
@@ -123,6 +126,17 @@ fi
 
 # Opt-in skills, the same way: a flow that wants the security section leaves
 # "security" in audit-skills.txt. Without the file nothing changes.
+# New-code audit: a base branch (env, or audit-base.txt written by the flow's scope stage) limits the
+# audit to what the audited branch adds since it left that base, as a pull request into it would show.
+BASE_FILE="${MIRROR_AI_BASE_FILE:-$OUT/audit-base.txt}"
+if [ -z "${MIRROR_AI_BASE_BRANCH:-}${MIRROR_AI_ANDROID_BASE_BRANCH:-}${MIRROR_AI_IOS_BASE_BRANCH:-}" ] && [ -s "$BASE_FILE" ]; then
+  BASE_FROM_FILE="$(head -1 "$BASE_FILE" | tr -d '[:space:]')"
+  [ -n "$BASE_FROM_FILE" ] && export MIRROR_AI_BASE_BRANCH="$BASE_FROM_FILE"
+fi
+if [ -n "${MIRROR_AI_BASE_BRANCH:-}${MIRROR_AI_ANDROID_BASE_BRANCH:-}${MIRROR_AI_IOS_BASE_BRANCH:-}" ]; then
+  echo "new-code audit: base ${MIRROR_AI_BASE_BRANCH:-Android ${MIRROR_AI_ANDROID_BASE_BRANCH:-none} / iOS ${MIRROR_AI_IOS_BASE_BRANCH:-none}}" >&2
+fi
+
 SKILLS_FILE="${MIRROR_AI_SKILLS_FILE:-$OUT/audit-skills.txt}"
 # The hard-coded strings check is on unless the flow asked for it off (hardcoded_strings: no).
 if [ -z "${MIRROR_AI_HARDCODED_COPY:-}" ] && [ -f "$SKILLS_FILE" ] && grep -qi "^no-hardcoded-strings$" "$SKILLS_FILE"; then
@@ -147,7 +161,10 @@ PREVIOUS_SCOPE=""
 if [ -z "${MIRROR_AI_FRESH:-}" ] && [ -f "$OUT/parity-report.md" ] && [ -f "$OUT/run.json" ]; then
   SAME_CODE="$(ANDROID_HEAD="$(git -C "$ANDROID" rev-parse HEAD 2>/dev/null || true)" IOS_HEAD="$(git -C "$IOS" rev-parse HEAD 2>/dev/null || true)" node -e '
     const run = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-    const same = run.android?.commit && run.android.commit === process.env.ANDROID_HEAD && run.ios?.commit === process.env.IOS_HEAD;
+    const base = (p) => (process.env[`MIRROR_AI_${p}_BASE_BRANCH`] || process.env.MIRROR_AI_BASE_BRANCH || "").trim();
+    // A new-code report and a whole-code report of the same commits are different reports.
+    const sameBase = (run.diff?.android?.base || "") === base("ANDROID") && (run.diff?.ios?.base || "") === base("IOS");
+    const same = sameBase && run.android?.commit && run.android.commit === process.env.ANDROID_HEAD && run.ios?.commit === process.env.IOS_HEAD;
     console.log(same ? [run.scope, ...(run.modules ?? [])].join(" ") : "");' "$OUT/run.json" 2>/dev/null || true)"
   if [ -n "$SAME_CODE" ]; then
     REDO="$(node --experimental-strip-types src/merge-report.ts --incomplete "$OUT" 2>/dev/null || true)"

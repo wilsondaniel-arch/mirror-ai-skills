@@ -37,6 +37,13 @@ export interface RunMetaLite {
   reportUrl?: string;
   jiraKey?: string;
   jiraUrl?: string;
+  /** New-code audit (only what a branch adds since its base): never a trend baseline. */
+  diff?: { android?: { base?: string }; ios?: { base?: string } };
+}
+
+/** A new-code audit covers only one branch's changes, so it says nothing about the whole app's health. */
+export function isNewCodeRun(meta: Pick<RunMetaLite, "diff">): boolean {
+  return Boolean(meta.diff?.android?.base || meta.diff?.ios?.base);
 }
 
 export interface Run {
@@ -587,6 +594,8 @@ export function oldProblemsCount(trajectory: Trajectory): number {
 export function computeTrajectory(current: Run, history: Run[], changedFiles: ChangedFiles, totalSections: number | null = null, workspace: string | null = null): Trajectory {
   const earlier = history
     .filter((run) => run.folder !== current.folder && !(current.meta.sessionId && run.meta.sessionId === current.meta.sessionId))
+    // A new-code report covers one branch's changes only: comparing with it would read as fixes or new problems.
+    .filter((run) => !isNewCodeRun(run.meta))
     // Only the same product: a Curaçao report filed under the Caribbean app is never a Caribbean baseline.
     .filter((run) => { const mine = productOf(current.meta); const theirs = productOf(run.meta); return !mine || !theirs || mine === theirs; })
     .sort((a, b) => a.meta.date.localeCompare(b.meta.date));
@@ -789,6 +798,26 @@ export async function refineWithLogic(
   return trajectory;
 }
 
+/**
+ * The logic check's answers from an earlier trajectory of this same run, as a judge: the trend
+ * can be computed again (after old problems take their earlier rows) without asking the model
+ * again. Keys are "<section> <id>"; row IDs do not change when an old problem is reworded.
+ */
+export function replayJudge(previous: Trajectory): JudgeFn {
+  const answers = new Map<string, Judgement>();
+  for (const module of previous.modules) {
+    const judged = [
+      ...((module.problems.seenBefore ?? []) as (ProblemRow & Partial<Judgement>)[]).map((row) => ({ row, verdict: "existed" as const })),
+      ...((module.problems.changed ?? []) as (ProblemRow & Partial<Judgement>)[]).map((row) => ({ row, verdict: "changed" as const })),
+    ];
+    for (const { row, verdict } of judged) {
+      const key = `${row.section} ${row.id}`;
+      answers.set(key, { key, verdict, previous: row.previous ?? null, logicNow: row.logicNow ?? "", reason: row.reason ?? "" });
+    }
+  }
+  return async (items) => new Map(items.filter((item) => answers.has(item.key)).map((item) => [item.key, answers.get(item.key)!]));
+}
+
 // ---- I/O
 
 function readJson<T>(file: string): T | null {
@@ -874,7 +903,10 @@ export async function main(argv: string[]): Promise<number> {
   const changed = gitChangedFiles({ android: arg("--android-repo"), ios: arg("--ios-repo") });
   const trajectory = computeTrajectory(current, history, changed, totalSectionsFrom(arg("--modules-index"), history), arg("--workspace") ?? null);
   // Logic check of every "new" problem against the latest earlier reports of the same product.
-  if (!/^(off|0|false|no)$/i.test(process.env.MIRROR_AI_TREND_LOGIC ?? "")) {
+  // --replay-logic <trajectory.json>: reuse that run's answers instead of asking the model again.
+  const replayFile = arg("--replay-logic");
+  const replayed = replayFile ? readJson<Trajectory>(replayFile) : null;
+  if (replayed || !/^(off|0|false|no)$/i.test(process.env.MIRROR_AI_TREND_LOGIC ?? "")) {
     const currentMd = path.join(currentDir, "parity-report.md");
     const mine = productOf(current.meta);
     const earlier = existsSync(historyDir)
@@ -889,7 +921,7 @@ export async function main(argv: string[]): Promise<number> {
           .slice(0, Number(process.env.MIRROR_AI_JUDGE_REPORTS || 6))
           .map(({ dir, run }) => ({ report: run.folder, markdown: readFileSync(path.join(dir, "parity-report.md"), "utf8") }))
       : [];
-    if (existsSync(currentMd)) await refineWithLogic(trajectory, readFileSync(currentMd, "utf8"), earlier);
+    if (existsSync(currentMd)) await refineWithLogic(trajectory, readFileSync(currentMd, "utf8"), earlier, replayed ? replayJudge(replayed) : claudeJudge());
     else trajectory.logicCheck = { status: "skipped", judged: 0, of: trajectory.newProblems, note: "parity-report.md not found beside summary.json" };
     console.error(`trajectory: logic check ${trajectory.logicCheck?.status}: ${trajectory.logicCheck?.note}`);
   }

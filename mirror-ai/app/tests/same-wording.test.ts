@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { JudgeFn, Judgement } from "../src/logic-judge.ts";
-import { cellsOf, keepEarlierWording, refreshLines, type WordingLink } from "../src/same-wording.ts";
+import { adjustSecurityCounts, cellsOf, keepEarlierWording, refreshLines, type WordingLink } from "../src/same-wording.ts";
 
 const HEAD = "| ID | Business Area | Android Behavior | iOS Behavior | Business Impact | Severity | Confidence |\n|---|---|---|---|---|---|---|";
 
@@ -21,10 +21,26 @@ const earlier = () => EARLIER;
 const ref = (id: string) => ({ folder: "Prev", section: "Pay", id });
 const row = (markdown: string, id: string) => cellsOf(markdown.split("\n").find((line) => line.startsWith(`| ${id} `))!);
 
-test("an old problem whose title clearly matches takes the earlier heading and description, keeping what is found now", async () => {
+test("an old problem keeps the earlier row whole: heading, description, severity and confidence", async () => {
   const links: WordingLink[] = [{ section: "Pay", id: "BL-01", earlier: ref("BL-04") }];
-  const { markdown, kept } = await keepEarlierWording(NOW, earlier, links, null);
+  const { markdown, kept, regraded } = await keepEarlierWording(NOW, earlier, links, null, true);
   assert.equal(kept.length, 1);
+  assert.equal(regraded, 1);
+  const cells = row(markdown, "BL-01");
+  assert.equal(cells[0], "BL-01"); // this run's ID
+  assert.equal(cells[1], "Due date source"); // earlier heading
+  assert.equal(cells[4], "Customers see different due dates."); // earlier description
+  assert.equal(cells[5], "High"); // earlier severity (this run said Medium)
+  assert.equal(cells[6], "Confirmed");
+  assert.match(cells[2], /app\/Pay\.kt:14/); // citation moved to the current line
+  assert.match(cells[3], /Pay\.swift:22/);
+});
+
+test("MIRROR_AI_KEEP_EARLIER_SEVERITY=off: only heading and description move, severity stays as found now", async () => {
+  const links: WordingLink[] = [{ section: "Pay", id: "BL-01", earlier: ref("BL-04") }];
+  const { markdown, kept, regraded } = await keepEarlierWording(NOW, earlier, links, null, false);
+  assert.equal(kept.length, 1);
+  assert.equal(regraded, 0);
   const cells = row(markdown, "BL-01");
   assert.equal(cells[0], "BL-01"); // this run's ID
   assert.equal(cells[1], "Due date source"); // earlier heading
@@ -88,4 +104,34 @@ test("a pick the judge was not offered is ignored", async () => {
   const { markdown, unconfirmed } = await keepEarlierWording(NOW, earlier, links, judge);
   assert.equal(unconfirmed, 1);
   assert.equal(row(markdown, "BL-02")[1], "OTP attempts before lock");
+});
+
+const SEC_HEAD = "| ID | Rule | Domain | MASVS | Platform | Android Behavior | iOS Behavior | Impact | Severity | Confidence |\n|---|---|---|---|---|---|---|---|---|---|";
+const secReport = (severity: string, android: number[], ios: number[]) => `# Business logic audit — Pay
+### 4. Security Analysis
+#### Counts
+
+| Platform | Critical | High | Medium | Low | Info |
+|---|---|---|---|---|---|
+| Android | ${android.join(" | ")} |
+| iOS | ${ios.join(" | ")} |
+
+#### Security findings
+
+${SEC_HEAD}
+| SEC-01 | SR-AUTH-001 | Authentication and session | MASVS-AUTH | Android | No server logout (\`app/Session.kt:4\`) | Calls logout (\`Session.swift:8\`) | Token stays valid. | ${severity} | Runtime |`;
+
+test("a security row keeps its earlier severity and the module's Counts table follows it", async () => {
+  const earlierSec = secReport("Medium", [0, 0, 1, 0, 0], [0, 0, 0, 0, 0]);
+  const nowSec = secReport("High", [0, 1, 0, 0, 0], [0, 0, 0, 0, 0]);
+  const { markdown } = await keepEarlierWording(nowSec, () => earlierSec, [{ section: "Pay", id: "SEC-01", earlier: ref("SEC-01"), verified: true }], null, true);
+  assert.equal(row(markdown, "SEC-01")[8], "Medium");
+  assert.match(markdown, /\| Android \| 0 \| 0 \| 1 \| 0 \| 0 \|/);
+  assert.match(markdown, /\| iOS \| 0 \| 0 \| 0 \| 0 \| 0 \|/);
+});
+
+test("Counts tables of other modules and unchanged rows are left alone", () => {
+  const text = secReport("High", [0, 1, 0, 0, 0], [0, 0, 0, 0, 0]);
+  assert.equal(adjustSecurityCounts(text, [{ section: "Other", from: { severity: "High", platform: "Android" }, to: { severity: "Low", platform: "Android" } }]), text);
+  assert.equal(adjustSecurityCounts(text, [{ section: "Pay", from: { severity: "High", platform: "Android" }, to: { severity: "High", platform: "Android" } }]), text);
 });

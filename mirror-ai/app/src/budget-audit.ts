@@ -30,6 +30,7 @@ import { readSources, type RepoSource } from "./scan.ts";
 import type { AuditPass, AuditRequest } from "./audit.ts";
 import type { ModuleRow } from "./enums.ts";
 import type { ModuleDef } from "./types.ts";
+import { changeIsAbout, diffScope, dropUnchangedRows, focusOnChanges, inRanges, markChanged, rangesFor, referenceCap, touchesNewCode, type DiffScope, type Ranges } from "./diff-scope.ts";
 
 // ------------------------------------------------------------------ settings
 
@@ -61,6 +62,9 @@ function scanChunks(): number {
   const value = Number(process.env.MIRROR_AI_SCAN_CHUNKS);
   return Number.isInteger(value) && value > 0 ? value : 4;
 }
+
+/** New-code audit: chunk ceiling per section, high enough that every changed file is read. */
+const NEW_CODE_MAX_CHUNKS = 40;
 
 /** Share of the remaining budget the scan stage may use; the rest is kept for verify. */
 const SCAN_SHARE = 0.35;
@@ -290,6 +294,10 @@ interface RankedFile {
   lines: number;
   /** Only the regions around the module's mentions are shown. */
   excerpted?: boolean;
+  /** New-code audit: this file has added or changed lines (marked ">" in the body). */
+  changed?: boolean;
+  /** New-code audit: unchanged code of the module, shown only to compare with. */
+  reference?: boolean;
 }
 
 interface Side {
@@ -459,6 +467,56 @@ function listedSide(platform: Side["platform"], root: string, files: string[], k
   };
 }
 
+/**
+ * New-code audit: one module's two sides. A platform with changed files shows only
+ * those (new lines marked; a large file only around its changes) plus a few of its
+ * unchanged files as context; a platform with no change shows its module code as
+ * the reference the new code is compared with. Miscellaneous and App-wide Security
+ * have no counterpart to compare with, so they keep only changed files.
+ */
+/** New-code audit: the changed files a module claims on each platform (empty when it has no new code). */
+export function newCodeClaims(def: ModuleDef, androidPath: string, iosPath: string, scope: DiffScope): { android: string[]; ios: string[] } {
+  const android = rankSide("Android", androidPath, def.keywords, def.files?.android, def.ordered);
+  const ios = rankSide("iOS", iosPath, def.keywords, def.files?.ios, def.ordered);
+  const sides = newCodeSides(def, android, ios, scope);
+  const changed = (side: Side) => side.files.filter((file) => file.changed).map((file) => file.source.relativePath);
+  return { android: changed(sides.android), ios: changed(sides.ios) };
+}
+
+/** Changed source files (tests left out) that exist on disk, per platform. */
+export function changedSources(root: string, files: Map<string, Ranges>): string[] {
+  return readSources(root).filter((source) => !isTestFile(source.relativePath) && files.has(source.relativePath)).map((source) => source.relativePath);
+}
+
+export function newCodeSides(def: ModuleDef, android: Side, ios: Side, scope: DiffScope): { android: Side; ios: Side } {
+  // Miscellaneous and App-wide Security list their files; a module claims a changed file only when the change is about it.
+  const changedOf = (side: Side, files: Map<string, Ranges>) =>
+    side.files.filter((file) => {
+      const ranges = rangesFor(files, file.source.relativePath);
+      return !!ranges && (Boolean(def.files) || changeIsAbout(file.source.relativePath, file.source.text, ranges, def.keywords));
+    });
+  const changedAndroid = changedOf(android, scope.android.files);
+  const changedIos = changedOf(ios, scope.ios.files);
+  const anyChange = changedAndroid.length + changedIos.length > 0;
+  const build = (side: Side, changed: RankedFile[], files: Map<string, Ranges>): Side => {
+    const marked = changed.map((file) => {
+      const ranges = rangesFor(files, file.source.relativePath)!;
+      const compact = compactSource(file.source.text);
+      const body = markChanged(compact.body, ranges);
+      return { source: file.source, lines: compact.lines, body: body.length > FOCUS_ABOVE_CHARS ? focusOnChanges(body, ranges) : body, excerpted: false, changed: true };
+    });
+    const noCounterpart = Boolean(def.files);
+    const cap = !anyChange || noCounterpart ? 0 : referenceCap(changed.length > 0);
+    const reference = side.files
+      .filter((file) => !changed.includes(file))
+      .slice(0, cap)
+      .map((file) => ({ ...file, reference: true }));
+    const kept = [...marked, ...reference];
+    return { ...side, files: kept, matched: kept.length };
+  };
+  return { android: build(android, changedAndroid, scope.android.files), ios: build(ios, changedIos, scope.ios.files) };
+}
+
 function countOccurrences(haystack: string, needle: string): number {
   let count = 0;
   for (let at = haystack.indexOf(needle); at !== -1 && count < 50; at = haystack.indexOf(needle, at + needle.length)) count++;
@@ -496,13 +554,13 @@ export function buildChunks(android: Side, ios: Side, count: number, charBudget:
           // Too large for one share: keep its head and say where it stops.
           const cut = body.lastIndexOf("\n", limit - header);
           body = body.slice(0, Math.max(0, cut));
-          cutAtLine = Number(/^(\d+)\|/m.exec(body.split("\n").at(-1) ?? "")?.[1]) || undefined;
+          cutAtLine = Number(/^>?(\d+)\|/m.exec(body.split("\n").at(-1) ?? "")?.[1]) || undefined;
         }
         if (body.length + header > room) {
           if (used[side] === 0 && room > header + 2000) {
             const cut = body.lastIndexOf("\n", room - header);
             body = body.slice(0, Math.max(0, cut));
-            cutAtLine = Number(/^(\d+)\|/m.exec(body.split("\n").at(-1) ?? "")?.[1]) || undefined;
+            cutAtLine = Number(/^>?(\d+)\|/m.exec(body.split("\n").at(-1) ?? "")?.[1]) || undefined;
           } else {
             break;
           }
@@ -537,7 +595,8 @@ function renderChunk(chunk: Chunk): string {
     lines.push(`# ${platform} source (${files.length} file(s); format is "<original line>|<code>", blank/import/comment lines omitted)`);
     if (files.length === 0) lines.push("(no matching files on this platform in this chunk)");
     for (const file of files) {
-      lines.push(`## ${platform}:${file.source.relativePath}${file.excerpted ? " (excerpts around this module's mentions)" : ""}`);
+      const role = file.changed ? " (NEW CODE: lines starting with \">\" were added or changed)" : file.reference ? " (REFERENCE: unchanged code, only to compare with)" : "";
+      lines.push(`## ${platform}:${file.source.relativePath}${role}${file.excerpted ? " (excerpts around this module's mentions)" : ""}`);
       lines.push(file.body);
       if (file.cutAtLine) lines.push(`[file continues after line ${file.cutAtLine}: lines ${file.cutAtLine + 1}-${file.lines} were NOT shown — treat as uninspected]`);
     }
@@ -578,6 +637,27 @@ Security (the security-skill spec is included): also list security candidates
 with section "security" — weak or missing controls on either platform, and
 controls present on one platform but not the other. Never copy a secret into
 "detail": name its kind and cite the line.`;
+
+/** Added only in a new-code audit, so whole-code prompts (and their saved scans) stay byte-identical. */
+const DIFF_SCAN_NOTE = `
+
+New-code audit: only the code this branch adds since its base branch is audited.
+Files marked NEW CODE hold the new lines, each starting with ">" before its line
+number. Files marked REFERENCE are unchanged code of the other platform for the
+same module, shown only so the new code can be compared with it.
+- List a candidate only when it involves at least one new line, and cite that
+  new line. A difference between new code on one platform and unchanged code on
+  the other is in scope; a problem only in unchanged code is not.
+- Never report a candidate that cites only REFERENCE files or unmarked lines.`;
+
+const DIFF_VERIFY_NOTE = `
+
+New-code audit: only the code this branch adds since its base branch is in
+scope. In the attached source, a line starting with ">" before its number was
+added or changed on this branch; every other line is existing code, attached
+for context or as the other platform's reference. Keep a finding only when it
+rests on at least one new line, and cite that line in the row. Drop findings
+about existing code only, even when they are real.`;
 
 const VERIFY_RULES = `You are stage 2 of a two-stage Android vs iOS audit: the verifier and author.
 A cheaper scanner read a ranked slice of this module's code and proposed the
@@ -716,7 +796,16 @@ function moduleBrief(request: AuditRequest, def: ModuleDef, row: ModuleRow | nul
       : "- iOS does not declare this module in its module enum.",
   );
   lines.push(`- Search terms used to select files: ${def.keywords.join(", ")}.`);
-  return lines.join("\n");
+  return withDiffBrief(request, lines).join("\n");
+}
+
+/** New-code audit: what is compared with what, added to every brief. */
+function withDiffBrief(request: AuditRequest, lines: string[]): string[] {
+  const scope = diffScope(request.androidPath, request.iosPath);
+  if (!scope) return lines;
+  const side = (name: string, repo: DiffScope["android"]) =>
+    repo.base ? `${name}: ${repo.files.size} changed file(s), ${repo.addedLines} new line(s) since \`${repo.base}\` (common commit ${repo.mergeBase.slice(0, 10)})` : `${name}: whole code (no base branch)`;
+  return [...lines, `- New-code audit. ${side("Android", scope.android)}; ${side("iOS", scope.ios)}. Only findings on new lines count.`];
 }
 
 /** Brief for the App-wide Security section: the security layers of the whole app. */
@@ -726,7 +815,7 @@ function securityBrief(request: AuditRequest, def: ModuleDef): string {
     const { branch, commit } = checkoutInfo(root);
     if (commit) lines.splice(1, 0, `- ${platform} checkout: branch \`${branch || "detached"}\`.`);
   }
-  return lines.join("\n");
+  return withDiffBrief(request, lines).join("\n");
 }
 
 /** Brief for the Miscellaneous section, which has no enum constant or search terms. */
@@ -741,7 +830,7 @@ function miscBrief(request: AuditRequest, def: ModuleDef): string {
     if (commit) lines.push(`- ${platform} checkout: branch \`${branch || "detached"}\`.`);
   }
   lines.push(`- Files: ${def.files?.android.length ?? 0} Android, ${def.files?.ios.length ?? 0} iOS.`);
-  return lines.join("\n");
+  return withDiffBrief(request, lines).join("\n");
 }
 
 // ------------------------------------------------------------ token sizing
@@ -1164,17 +1253,29 @@ async function auditOnce(
   const client = new Anthropic();
   const outcomes = new Map<string, ModuleOutcome>();
   const securityNote = specs.some(({ pass }) => pass.id === SECURITY_SKILL) ? SECURITY_SCAN_NOTE : "";
-  const scanSystem = `${SCAN_RULES}${securityNote}\n\n${specsBlock(specs)}`;
+  const scope = diffScope(request.androidPath, request.iosPath);
+  const scanSystem = `${SCAN_RULES}${securityNote}${scope ? DIFF_SCAN_NOTE : ""}\n\n${specsBlock(specs)}`;
   const headings = specs.map(({ pass }) => `   - ${pass.firstHeading}`).join("\n");
-  const verifySystem = `${VERIFY_RULES.replace("{HEADINGS}", headings)}\n\n${specsBlock(specs)}`;
+  const verifySystem = `${VERIFY_RULES.replace("{HEADINGS}", headings)}${scope ? DIFF_VERIFY_NOTE : ""}\n\n${specsBlock(specs)}`;
 
   // ---- plan the scan
-  const sides = defs.map((def) => ({
+  const ranked = defs.map((def) => ({
     def,
     row: request.rows.find((item) => item.key === def.id) ?? null,
     android: rankSide("Android", request.androidPath, def.keywords, def.files?.android, def.ordered),
     ios: rankSide("iOS", request.iosPath, def.keywords, def.files?.ios, def.ordered),
   }));
+  // New-code audit: each module keeps its changed files (plus the other platform's code as reference);
+  // a module with no new code is reported as such and never scanned.
+  const sides = scope ? ranked.map((side) => ({ ...side, ...newCodeSides(side.def, side.android, side.ios, scope) })) : ranked;
+  if (scope) {
+    for (const side of sides) {
+      if (side.android.files.some((file) => file.changed) || side.ios.files.some((file) => file.changed)) continue;
+      outcomes.set(side.def.id, {
+        sections: Object.fromEntries(specs.map(({ pass }) => [pass.id, `${pass.firstHeading}\n\nNo new code in this module since the base branch, so nothing was audited here.`])),
+      });
+    }
+  }
   const sample = sides.flatMap((side) => [...side.android.files, ...side.ios.files]).slice(0, 40).map((file) => file.body).join("\n");
   await calibrate(client, scanModel(), sample || scanSystem);
   await calibrate(client, verifyModel(), sample || verifySystem);
@@ -1190,7 +1291,8 @@ async function auditOnce(
   let plans: ModulePlan[] = [];
   const plan = () => {
     plans = sides.map((side) => {
-      const { chunks, uninspected } = buildChunks(side.android, side.ios, chunksPerModule, charBudget);
+      // A new-code audit reads every changed file (and its reference code): as many chunks as that takes.
+      const { chunks, uninspected } = buildChunks(side.android, side.ios, scope ? NEW_CODE_MAX_CHUNKS : chunksPerModule, charBudget);
       const scanKey = createHash("sha256")
         .update(JSON.stringify([PROMPT_VERSION, scanModel(), scanSystem, moduleBrief(request, side.def, side.row), chunks.map((c) => c.text)]))
         .digest("hex")
@@ -1201,6 +1303,7 @@ async function auditOnce(
   plan();
 
   for (const item of plans) {
+    if (outcomes.has(item.def.id)) continue;
     if (item.android.matched === 0 && item.ios.matched === 0) {
       outcomes.set(item.def.id, {
         sections: Object.fromEntries(
@@ -1296,7 +1399,7 @@ async function auditOnce(
   const spentAtStart = readLedger(request.projectRoot).spentUsd;
   const scanAllowance = budgetStatus(request.projectRoot).remainingUsd * SCAN_SHARE;
   // Far over even allowing for actual spend: read fewer chunks per module.
-  while (pendingScans.length > 0 && worstScan(pendingScans) > scanAllowance * 2 && chunksPerModule > 1) {
+  while (!scope && pendingScans.length > 0 && worstScan(pendingScans) > scanAllowance * 2 && chunksPerModule > 1) {
     chunksPerModule -= 1;
     plan();
     pendingScans = scanRequests(active());
@@ -1348,7 +1451,9 @@ async function auditOnce(
       outcomes.set(item.def.id, { error: "The scan result is missing. Run the audit again to retry this module." });
       continue;
     }
-    const candidates = dedupe((JSON.parse(readFileSync(scanFile(item), "utf8")) as { candidates: Candidate[] }).candidates);
+    const scanned = dedupe((JSON.parse(readFileSync(scanFile(item), "utf8")) as { candidates: Candidate[] }).candidates);
+    // New-code audit: a candidate that cites no new line is about existing code only.
+    const candidates = scope ? scanned.filter((candidate) => touchesNewCode(candidate.android.join(" "), candidate.ios.join(" "), scope)) : scanned;
     if (candidates.length === 0) {
       outcomes.set(item.def.id, { sections: appendCopyTable(emptySections(specs, item), specs, item) });
       continue;
@@ -1385,8 +1490,10 @@ async function auditOnce(
   const publish = (entry: (typeof verifyItems)[number], outcome: BatchOutcome) => {
     let text = outcome.text ?? "";
     if (outcome.stopReason === "max_tokens") text += "\n\n> This report hit the output limit and is cut short.";
+    const sections = splitSections(text, specs, entry.item, entry.candidates.length);
+    if (scope) for (const key of Object.keys(sections)) sections[key] = dropUnchangedRows(sections[key], scope).text;
     outcomes.set(entry.item.def.id, {
-      sections: appendCopyTable(splitSections(text, specs, entry.item, entry.candidates.length), specs, entry.item),
+      sections: appendCopyTable(sections, specs, entry.item),
     });
   };
   const pendingVerify = verifyItems.filter((entry) => {
@@ -1463,6 +1570,7 @@ function parseRef(ref: string): Ref | null {
 }
 
 function verifyUserMessage(request: AuditRequest, item: ModulePlan, candidates: Candidate[]): string {
+  const scope = diffScope(request.androidPath, request.iosPath);
   // The module's own files too: the App-wide Security section reads config
   // files (manifests, plists) that are not code sources, and cites them.
   const byPath = {
@@ -1533,7 +1641,8 @@ function verifyUserMessage(request: AuditRequest, item: ModulePlan, candidates: 
       out.push(`## ${side === "android" ? "Android" : "iOS"}: ${file}`);
       for (const [from, to] of mergeRanges(ranges)) {
         out.push("```");
-        for (let line = from; line <= to; line++) out.push(`${line}| ${fileLines[line - 1]}`);
+        const changed = scope ? rangesFor(side === "android" ? scope.android.files : scope.ios.files, file) : undefined;
+        for (let line = from; line <= to; line++) out.push(`${inRanges(line, changed) ? ">" : ""}${line}| ${fileLines[line - 1]}`);
         out.push("```");
       }
       out.push("");
@@ -1671,7 +1780,13 @@ function coverageNote(item: ModulePlan): string {
 function coverageFooter(item: ModulePlan, candidates: number): string {
   const counts = coverageCounts(item);
   const unread = item.uninspected.android.length + item.uninspected.ios.length;
-  return `> **Budget audit coverage** — ${scanModel()} scanned ${counts.android} matching Android and ${counts.ios} matching iOS source files (tests excluded${counts.excerpted ? `; ${counts.excerpted} large shared files excerpted around module mentions` : ""}${counts.cut ? `; ${counts.cut} cut short` : ""}) and proposed ${candidates} candidate(s); ${verifyModel()} verified them against the cited source. ${unread ? `${unread} lower-ranked matching file(s) were not read, so findings there are not covered.` : "Every matching file was read."}`;
+  const changed = (side: Side) => side.files.filter((file) => file.changed).length;
+  const reference = (side: Side) => side.files.filter((file) => file.reference).length;
+  const diffNote =
+    changed(item.android) + changed(item.ios) + reference(item.android) + reference(item.ios) > 0
+      ? ` **New-code audit:** ${changed(item.android)} Android and ${changed(item.ios)} iOS changed file(s) in this module; ${reference(item.android) + reference(item.ios)} unchanged file(s) of this module attached only for context and to compare with. Findings are kept only where they cite a new line.`
+      : "";
+  return `> **Budget audit coverage** — ${scanModel()} scanned ${counts.android} matching Android and ${counts.ios} matching iOS source files (tests excluded${counts.excerpted ? `; ${counts.excerpted} large shared files excerpted around module mentions` : ""}${counts.cut ? `; ${counts.cut} cut short` : ""}) and proposed ${candidates} candidate(s); ${verifyModel()} verified them against the cited source. ${unread ? `${unread} lower-ranked matching file(s) were not read, so findings there are not covered.` : "Every matching file was read."}${diffNote}`;
 }
 
 function emptySections(specs: PassSpec[], item: ModulePlan): Record<string, string> {

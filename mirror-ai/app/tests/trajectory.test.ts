@@ -3,7 +3,7 @@ import test from "node:test";
 import type { Finding, ModuleSummary, ReportSummary } from "../src/report-summary.ts";
 import { buildMessage } from "../src/send-mail.ts";
 import { renderEmail, subjectOf } from "../src/trajectory-email.ts";
-import { computeTrajectory, matchItems, sameFinding, type ChangedFiles, type Run } from "../src/trajectory.ts";
+import { computeTrajectory, matchItems, replayJudge, sameFinding, type ChangedFiles, type Run, type Trajectory } from "../src/trajectory.ts";
 
 const finding = (id: string, severity: Finding["severity"], files: string[], area = id): Finding => ({
   kind: "business-logic",
@@ -177,4 +177,25 @@ test("reworded rows are the same problem; different endpoints and different secu
   assert.equal(sameFinding(item("security", "Client-side trust SEC-01", ["A.kt", "B.swift"]), item("security", "Client-side trust SEC-02", ["C.kt", "D.swift"])), false);
   assert.equal(sameFinding(item("security", "Sensitive data exposure SEC-01", ["A.kt", "B.swift"]), item("security", "Sensitive data exposure SEC-03", ["A.kt", "B.swift"])), true);
   assert.equal(sameFinding(item("security", "Cryptography SEC-01", ["A.kt"], { rule: "SR-CRYPTO-001" }), item("security", "Cryptography SEC-04", ["A.kt"], { rule: "SR-NET-002" })), false);
+});
+
+test("replayJudge answers from an earlier pass: seen before stays seen before, changed stays changed, others unanswered", async () => {
+  const row = (id: string, extra: object = {}) => ({ section: "Pay", id, severity: "Medium", kind: "business-logic", area: "x", files: [], serious: false, ...extra });
+  const previous = {
+    modules: [
+      {
+        problems: {
+          added: [], fixed: [], cameBack: [], stillOpen: [],
+          seenBefore: [row("BL-02", { previous: "Prev · Pay BL-07", logicNow: "same", reason: "same logic" })],
+          changed: [row("BL-03", { previous: "Prev · Pay BL-01", logicNow: "moved", reason: "rule changed" })],
+        },
+      },
+    ],
+  } as unknown as Trajectory;
+  const item = (key: string) => ({ key, severity: "Medium", type: "business-logic", now: "", candidates: [] });
+  const answers = await replayJudge(previous)([item("Pay BL-02"), item("Pay BL-03"), item("Pay BL-09")]);
+  assert.equal(answers.get("Pay BL-02")?.verdict, "existed");
+  assert.equal(answers.get("Pay BL-02")?.previous, "Prev · Pay BL-07");
+  assert.equal(answers.get("Pay BL-03")?.verdict, "changed");
+  assert.equal(answers.has("Pay BL-09"), false);
 });

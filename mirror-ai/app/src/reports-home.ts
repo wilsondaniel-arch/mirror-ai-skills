@@ -20,6 +20,8 @@ import { pathToFileURL } from "node:url";
 import { branches, branchLabel } from "./branch-label.ts";
 
 export type Run = {
+  /** New-code audit: the base branch per platform (only code added since it was audited). */
+  diff?: { android?: { base?: string }; ios?: { base?: string } };
   app?: string;
   market?: string;
   date?: string;
@@ -56,7 +58,10 @@ const appName = (id: string) => APP_NAMES[id] ?? id.charAt(0).toUpperCase() + id
  */
 export function reportFolderName(appId: string, run: Run): string {
   const mods = run.scope === "project" ? [] : (run.modules ?? []).filter(Boolean);
-  const scope = mods.length === 0 ? "ALL" : mods.length === 1 ? mods[0] : `${mods[0]}+${mods.length - 1}`;
+  const named = mods.length === 0 ? "ALL" : mods.length === 1 ? mods[0] : `${mods[0]}+${mods.length - 1}`;
+  // A new-code audit (only what a branch adds since its base) is DIFF, never ALL.
+  const isDiff = Boolean(run.diff?.android?.base || run.diff?.ios?.base);
+  const scope = isDiff ? (mods.length === 0 ? "DIFF" : `DIFF-${named}`) : named;
   // A security audit gets its own folder (<App>-<scope>-SEC-<date>) next to the parity reports.
   const what = run.security ? `${scope}-SEC` : scope;
   const t = run.date ? new Date(run.date) : new Date();

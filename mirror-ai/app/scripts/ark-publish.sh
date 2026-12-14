@@ -112,8 +112,22 @@ trend_report() {
       --android-repo "${MIRROR_AI_ANDROID_PATH:-}" --ios-repo "${MIRROR_AI_IOS_PATH:-}" \
       --modules-index "$ART/modules-index.json" --out "$dest/trajectory.json" >&2 \
     && { same_wording "$dest" || true; } \
-    && node --experimental-strip-types "$APP/src/trend-report.ts" "$dest/trajectory.json" --out "$dest/trend-report.html" \
-    && cp "$dest/trajectory.json" "$dest/trend-report.html" "$ART/"
+    && retrend "$dest" "$ws" \
+    && { new_code_run "$dest" && drop_trend "$dest" || true; } \
+    && { new_code_run "$dest" || {
+      node --experimental-strip-types "$APP/src/trend-report.ts" "$dest/trajectory.json" --out "$dest/trend-report.html" \
+        && cp "$dest/trajectory.json" "$dest/trend-report.html" "$ART/"
+    }; }
+}
+
+# A new-code audit (run.json has a base branch) covers only one branch's changes: its old problems still
+# keep their earlier wording and severity, but it gets no trend report and never feeds the app's trend.
+new_code_run() {
+  node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.exit(r.diff&&(r.diff.android?.base||r.diff.ios?.base)?0:1)' "$1/run.json" 2>/dev/null
+}
+drop_trend() {
+  rm -f "$1/trajectory.json" "$1/trend-report.html" "$ART/trajectory.json" "$ART/trend-report.html"
+  echo "ark-publish: new-code audit; no trend report (the app's trend uses whole-code audits only)" >&2
 }
 
 # An old problem (still open, came back, seen before) keeps the heading and description it had in
@@ -126,6 +140,25 @@ same_wording() {
   for f in parity-report.md parity-report.ui.md parity-report.html parity-report.pdf summary.json; do
     [ -f "$dest/$f" ] && cp "$dest/$f" "$ART/$f"
   done
+}
+
+# After old problems take their earlier rows (severity included), the trend is computed again from
+# the rewritten summary.json, so its counts, health and big-open numbers match the report. The logic
+# check's answers are replayed from the first pass (no second model call). On failure the first pass stays.
+retrend() {
+  local dest="$1" ws="$2" first="$dest/.trajectory.first.json"
+  [ "${MIRROR_AI_KEEP_EARLIER_SEVERITY:-on}" = off ] && return 0
+  cp "$dest/trajectory.json" "$first" || return 0
+  if node --experimental-strip-types "$APP/src/trajectory.ts" --current "$dest" --history "reports/$APP_ID" --workspace "$ws" \
+      --android-repo "${MIRROR_AI_ANDROID_PATH:-}" --ios-repo "${MIRROR_AI_IOS_PATH:-}" \
+      --modules-index "$ART/modules-index.json" --replay-logic "$first" --out "$dest/trajectory.json" >&2; then
+    :
+  else
+    echo "ark-publish: trend recompute failed; keeping the first pass" >&2
+    cp "$first" "$dest/trajectory.json"
+  fi
+  rm -f "$first"
+  return 0
 }
 
 # One attempt: start from the branch tip, commit the run folder, then rebuild the
