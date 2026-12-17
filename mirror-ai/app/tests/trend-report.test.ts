@@ -58,7 +58,9 @@ test("the hero shows only the title, cards are tinted by meaning and text stays 
   assert.doesNotMatch(html, /class="hero-sub"|Workspace ws-test|>Code changed</);
   assert.doesNotMatch(html, /Trend Report\.<\/h1>/);
   assert.match(html, /glass glass-positive hero-card/); // better
-  assert.match(html, /glass glass-negative"><div class="stat-label">Big issues open/); // one big issue still open
+  assert.match(html, /glass glass-positive"><div class="stat-label">Problems fixed/); // one fixed
+  assert.doesNotMatch(html, /Big issues open|Serious security|New serious|Big open|Came back ·/); // only New, Fixed and Old
+  assert.match(html, /New · 0<span class="move-pts">0<\/span>.*Fixed · 1<span class="move-pts">\+5<\/span>.*Old · 1<span class="move-pts">not scored<\/span>/s);
   assert.doesNotMatch(html, /glass-shine|var\(--gt\)/);
 });
 
@@ -68,6 +70,9 @@ test("the reports index shows the trend symbol and links it to trend-report.html
   assert.equal(trendSymbol({ direction: "worse", percent: -4.25 }), "▼ 4.3%");
   assert.equal(trendSymbol({ direction: "same", percent: 1 }), "●");
   assert.equal(trendSymbol({ direction: null, percent: null, firstCheck: true }), "●");
+  assert.equal(trendSymbol({ direction: "better", percent: null, trendScore: 44 }), "▲ +44");
+  assert.equal(trendSymbol({ direction: "worse", percent: null, trendScore: -6 }), "▼ −6");
+  assert.equal(trendSymbol({ direction: "same", percent: null, trendScore: 0 }), "●");
   assert.equal(trendSymbol(undefined), null);
   const md = appIndex("caribbean", [
     { folder: "Caribbean-PAY-2026-11-27", run: { date: "2026-11-27T10:00:00Z", scope: "modules", modules: ["PAY"], branch: "caribbean/release/sprint-21" }, files: ["parity-report.html", "trend-report.html", "trajectory.json"], trend: { direction: "better", percent: 10.7 } },

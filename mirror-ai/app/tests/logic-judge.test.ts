@@ -64,7 +64,7 @@ test("the shortlist finds earlier findings by shared files and code names, in an
   assert.equal(shortlist(reportRows(NOW_MD).find((row) => row.id === "BL-04")!, earlier).length, 0); // nothing touches Login.swift
 });
 
-test("the logic check takes 'existed' out of new, lists 'changed' apart, and keeps unanswered ones new", async () => {
+test("the logic check moves 'existed' (older report only) to old (came back, not scored), lists 'changed' as new, and keeps unanswered ones new", async () => {
   const before = run("prev", "2026-11-18T00:00:00Z", [module("pay", "Pay", [finding("BL-02", "High", ["Pay.kt", "Pay.swift"], "Due date source")])]);
   const now = run("now", "2026-12-07T00:00:00Z", [
     module("pay", "Pay", [
@@ -75,7 +75,7 @@ test("the logic check takes 'existed' out of new, lists 'changed' apart, and kee
   ]);
   const trajectory = computeTrajectory(now, [before], allChanged);
   const newBefore = trajectory.newProblems;
-  const percentBefore = trajectory.percent!;
+  const scoreBefore = trajectory.trendScore!;
   assert.ok(newBefore >= 2);
   const asked: string[] = [];
   const judge: JudgeFn = async (items) => {
@@ -90,25 +90,42 @@ test("the logic check takes 'existed' out of new, lists 'changed' apart, and kee
   await refineWithLogic(trajectory, NOW_MD, [{ report: "prev", markdown: PREV_MD }], judge);
   assert.ok(!asked.includes("Pay BL-04")); // no earlier finding touches it: new without asking
   const pay = trajectory.modules.find((m) => m.key === "pay")!;
-  assert.deepEqual(pay.problems.seenBefore.map((row) => row.id), ["BL-03"]);
+  // BL-03 matched a Wallet row that is not in the baseline's fixed list: it came back (still new impact).
+  assert.deepEqual(pay.problems.seenBefore.map((row) => row.id), []);
+  assert.deepEqual(pay.problems.cameBack.map((row) => row.id), ["BL-03"]);
   assert.deepEqual(pay.problems.changed.map((row) => row.id), ["BL-01"]);
   assert.ok(!pay.problems.added.some((row) => row.id === "BL-03" || row.id === "BL-01"));
-  assert.equal(trajectory.seenBefore, 1);
   assert.equal(trajectory.changedProblems, 1);
-  assert.equal(trajectory.newProblems, newBefore - 2);
-  assert.ok(trajectory.percent! > percentBefore); // the 'existed' one no longer counts against the score
+  assert.equal(trajectory.cameBack, 1);
+  assert.equal(trajectory.newProblems, newBefore - 1); // new = added + changed
+  assert.equal(trajectory.trendScore, scoreBefore + 5); // BL-03 (High) is old now: no longer scored; 'changed' BL-01 stays new
   assert.equal(trajectory.logicCheck?.status, "done");
+});
+
+test("the logic check pairs 'existed' with the baseline row it replaces: one problem, not fixed + new", async () => {
+  const before = run("prev", "2026-11-18T00:00:00Z", [module("pay", "Pay", [finding("BL-02", "High", ["Pay.kt", "Pay.swift"], "Due date source")])]);
+  const now = run("now", "2026-12-07T00:00:00Z", [module("pay", "Pay", [finding("BL-01", "Medium", ["Pay.kt", "Pay.swift"], "Next payment date")])]);
+  const trajectory = computeTrajectory(now, [before], allChanged);
+  assert.equal(trajectory.trendScore, 2); // +5 fixed - 3 new, before the logic check
+  const judge: JudgeFn = async (items) =>
+    new Map(items.map((item) => [item.key, { key: item.key, verdict: "existed" as const, previous: "prev · Pay BL-02", logicNow: "Same due date source.", reason: "Same problem, reworded." }]));
+  await refineWithLogic(trajectory, NOW_MD, [{ report: "prev", markdown: PREV_MD }], judge);
+  const pay = trajectory.modules[0];
+  assert.equal(pay.fixed, 0);
+  assert.equal(pay.problems.added.length, 0);
+  assert.deepEqual(pay.problems.severityChanged.map((row) => [row.severityBefore, row.severity, row.impact]), [["High", "Medium", 2]]);
+  assert.equal(trajectory.trendScore, 0); // one problem still open: neither fixed nor new
 });
 
 test("a failing judge leaves the trend as it was", async () => {
   const before = run("prev", "2026-11-18T00:00:00Z", [module("pay", "Pay", [finding("BL-02", "High", ["Pay.kt"], "Due date source")])]);
   const now = run("now", "2026-12-07T00:00:00Z", [module("pay", "Pay", [finding("BL-01", "High", ["Pay.kt", "Pay.swift"], "Next payment date")])]);
   const trajectory = computeTrajectory(now, [before], allChanged);
-  const snapshot = { newProblems: trajectory.newProblems, percent: trajectory.percent };
+  const snapshot = { newProblems: trajectory.newProblems, trendScore: trajectory.trendScore };
   await refineWithLogic(trajectory, NOW_MD, [{ report: "prev", markdown: PREV_MD }], async () => {
     throw new Error("claude unavailable");
   });
   assert.equal(trajectory.newProblems, snapshot.newProblems);
-  assert.equal(trajectory.percent, snapshot.percent);
+  assert.equal(trajectory.trendScore, snapshot.trendScore);
   assert.equal(trajectory.logicCheck?.status, "failed");
 });

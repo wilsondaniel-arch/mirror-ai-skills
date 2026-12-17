@@ -35,14 +35,17 @@ export type Run = {
   security?: boolean;
 };
 /** The trend of a run against the last check, from its trajectory.json (written by ark-publish.sh). */
-export type Trend = { direction: "better" | "worse" | "same" | null; percent: number | null; firstCheck?: boolean; noCodeChange?: boolean };
+/** trendScore (points) is the current trend; percent is kept for trajectory.json files written before it. */
+export type Trend = { direction: "better" | "worse" | "same" | null; percent: number | null; trendScore?: number | null; firstCheck?: boolean; noCodeChange?: boolean };
 export type Report = { folder: string; run: Run; files: string[]; trend?: Trend };
 
 /** ▲ 10.7% / ▼ 4.2% / ● for the Trend column; null when the folder has no trend. */
 export function trendSymbol(trend?: Trend): string | null {
   if (!trend) return null;
+  const arrow = trend.direction === "better" ? "▲" : "▼";
+  if (typeof trend.trendScore === "number") return trend.firstCheck || trend.direction === "same" || trend.direction === null ? "●" : `${arrow} ${trend.trendScore > 0 ? "+" : "−"}${Math.abs(trend.trendScore)}`;
   if (trend.firstCheck || trend.noCodeChange || trend.percent === null || trend.direction === "same" || trend.direction === null) return "●";
-  return `${trend.direction === "better" ? "▲" : "▼"} ${Math.abs(trend.percent).toFixed(1)}%`;
+  return `${arrow} ${Math.abs(trend.percent).toFixed(1)}%`;
 }
 
 export const APP_NAMES: Record<string, string> = { caribbean: "Caribbean", panama: "Panama", lcpr: "LCPR", networkqoe: "NetworkQoE" };
@@ -132,7 +135,7 @@ export function readReports(appDir: string): Report[] {
       if (files.includes("trajectory.json")) {
         try {
           const t = JSON.parse(readFileSync(path.join(appDir, folder, "trajectory.json"), "utf8")) as Trend;
-          report.trend = { direction: t.direction ?? null, percent: t.percent ?? null, firstCheck: t.firstCheck, noCodeChange: t.noCodeChange };
+          report.trend = { direction: t.direction ?? null, percent: t.percent ?? null, trendScore: t.trendScore ?? null, firstCheck: t.firstCheck, noCodeChange: t.noCodeChange };
         } catch {
           /* unreadable trajectory: no trend */
         }

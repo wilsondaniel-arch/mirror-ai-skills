@@ -1,0 +1,9 @@
+{
+  "severityWeights": {
+    "critical": 5,
+    "high": 5,
+    "medium": 3,
+    "low": 1,
+    "info": 0
+  }
+}

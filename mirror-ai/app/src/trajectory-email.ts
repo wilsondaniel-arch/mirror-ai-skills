@@ -36,8 +36,8 @@ function shortDay(iso: string | null): string {
 }
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
-const pct1 = (value: number) => `${Math.abs(value).toFixed(1)}%`;
-const pct0 = (value: number) => `${Math.round(Math.abs(value))}%`;
+/** A trend score as signed points: +7 points, -1 point. */
+const pts = (value: number) => `${value > 0 ? "+" : value < 0 ? "−" : ""}${Math.abs(value)} ${Math.abs(value) === 1 ? "point" : "points"}`;
 
 function esc(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -49,7 +49,7 @@ function headline(trajectory: Trajectory, sectionsOnly: boolean): { text: string
   const direction = trajectory.direction ?? "same";
   const note = sectionsOnly ? `(for ${trajectory.modules.filter(isSection).length === 1 ? "this section" : `these ${trajectory.modules.filter(isSection).length} sections`} only)` : null;
   if (direction === "same") return { text: "● About the same as last check", color: COLOR.same, note };
-  return { text: `${ARROW[direction]} ${pct1(trajectory.percent!)}  ${direction === "better" ? "BETTER" : "WORSE"} than last check`, color: COLOR[direction], note };
+  return { text: `${ARROW[direction]} ${pts(trajectory.trendScore!)}  ${direction === "better" ? "BETTER" : "WORSE"} than last check`, color: COLOR[direction], note };
 }
 
 function isSection(module: ModuleTrend): boolean {
@@ -92,7 +92,7 @@ export function subjectOf(trajectory: Trajectory): string {
   if (trajectory.firstCheck) parts.push(`${app} · first check`);
   else if (trajectory.noCodeChange) parts.push(`● No code change · ${app}`);
   else if (trajectory.direction === "same") parts.push(`● About the same · ${app}`);
-  else parts.push(`${ARROW[trajectory.direction!]} ${pct1(trajectory.percent!)} ${trajectory.direction} · ${app}`);
+  else parts.push(`${ARROW[trajectory.direction!]} ${pts(trajectory.trendScore!)} ${trajectory.direction} · ${app}`);
   const sprint = subjectSprint(trajectory);
   if (sprint) parts.push(sprint);
   if (trajectory.scope === "modules") parts.push(`${plural(sections.length, "section")} checked`);
@@ -129,8 +129,8 @@ function numberRows(trajectory: Trajectory): Row[] {
 
 function movers(trajectory: Trajectory, direction: "better" | "worse"): ModuleTrend[] {
   return trajectory.modules
-    .filter((module) => isSection(module) && module.direction === direction && module.percent !== null)
-    .sort((a, b) => Math.abs(b.percent!) - Math.abs(a.percent!))
+    .filter((module) => isSection(module) && module.direction === direction && module.trendScore !== null)
+    .sort((a, b) => Math.abs(b.trendScore!) - Math.abs(a.trendScore!))
     .slice(0, 3);
 }
 
@@ -139,7 +139,7 @@ function sectionLine(module: ModuleTrend): { head: string; detail: string; color
   if (module.firstCheck) return { head: `${module.label}`, detail: "First check, nothing to compare yet.", color: COLOR.same };
   if (module.noCodeChange) return { head: `${module.label}`, detail: "No code changed since last check.", color: COLOR.same };
   const direction = module.direction ?? "same";
-  const head = direction === "same" ? `${module.label}   ● about the same` : `${module.label}   ${ARROW[direction]} ${pct0(module.percent!)} ${direction}`;
+  const head = direction === "same" ? `${module.label}   ● about the same` : `${module.label}   ${ARROW[direction]} ${pts(module.trendScore!)} ${direction}`;
   return {
     head,
     detail: `Last checked ${shortDay(module.baselineDate)} · ${plural(module.newProblems, "new problem")} · ${module.fixed} fixed`,
@@ -181,7 +181,7 @@ export function renderEmail(trajectory: Trajectory): Email {
     const worst = movers(trajectory, "worse");
     const best = movers(trajectory, "better");
     if (worst.length || best.length) {
-      const fmt = (list: ModuleTrend[], arrow: string) => list.map((module) => `${module.label} ${arrow} ${pct0(module.percent!)}`).join("  ·  ");
+      const fmt = (list: ModuleTrend[], arrow: string) => list.map((module) => `${module.label} ${arrow} ${pts(module.trendScore!)}`).join("  ·  ");
       const textLines: string[] = [];
       const htmlLines: string[] = [];
       if (worst.length) {
@@ -214,7 +214,7 @@ export function renderEmail(trajectory: Trajectory): Email {
   }
   if (sectionsOnly && trajectory.wholeApp) {
     const whole = trajectory.wholeApp;
-    const change = whole.direction === "same" ? "● about the same" : `${ARROW[whole.direction]} ${pct1(whole.percent)}`;
+    const change = whole.direction === "same" ? "● about the same" : `${ARROW[whole.direction]} ${pts(whole.trendScore)}`;
     const line = `Whole app right now: ${change} since ${shortDay(whole.since)} full check`;
     const note = `(${plural(whole.notRechecked, "section")} not rechecked today)`;
     middleText.push(`${line}\n${note}`);

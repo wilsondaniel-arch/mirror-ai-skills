@@ -4,7 +4,7 @@
  * (public/report-ui.css and the report-ui.ts building blocks).
  *
  * Tabs: Overview (cards, what happened, fix first, health over time),
- * Sections, New, Fixed, Old problems, Hotspots (problem mix, files with the most
+ * Sections, New, Fixed, Hotspots (files with the most
  * open problems, open the longest).
  *
  *   node --experimental-strip-types src/trend-report.ts <trajectory.json> [--out trend-report.html]
@@ -14,25 +14,38 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { card, cardHead, esc, headerMetaHtml, notice, REPORT_EXTRA_CSS, secHead, sevClass, statBar } from "./report-ui.ts";
 import { appLabel, sprintOf } from "./trajectory-email.ts";
-import { oldProblemsCount, platformOf, type JudgedRow, type ModuleTrend, type OpenRow, type ProblemRow, type Trajectory } from "./trajectory.ts";
+import { platformOf, SEVERITY_WEIGHTS, severityWeight, type JudgedRow, type ModuleTrend, type OpenRow, type ProblemRow, type Trajectory } from "./trajectory.ts";
 
 const projectRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const SECURITY_KEY = "appwidesecurity";
 const SEVERITY_RANK: Record<string, number> = { Critical: 0, High: 1, Medium: 2, Low: 3, Info: 4 };
-const TYPE_ORDER = ["Logic", "UI", "API", "Security"];
 
 type Tone = "positive" | "negative" | "neutral";
 
+/** New since the last report (scored): added, plus "changed" (same area, different behaviour now). */
+const newRowsOf = (module: ModuleTrend): ProblemRow[] => [...module.problems.added, ...(module.problems.changed ?? [])];
+/** Already reported before (not scored): still open, back from an older report, or matched by the logic check. */
+const oldRowsOf = (module: ModuleTrend): ProblemRow[] => [...module.problems.stillOpen, ...module.problems.cameBack, ...(module.problems.seenBefore ?? []), ...(module.problems.notFixed ?? []), ...(module.problems.existedBefore ?? [])];
+const NOT_FIXED_TAG: Record<string, string> = { code_unchanged: "code unchanged", still_there: "still in code", cant_tell: "can't tell" };
+const EXISTED_TAG: Record<string, string> = { code_unchanged: "code unchanged", existed: "already in earlier code" };
+/** Health before → after, code-checked when the checks ran, with the audit's own numbers alongside. */
+function healthOf(module: ModuleTrend): { text: string; audit: string } | null {
+  if (module.scoreBefore === null || module.scoreAfter === null) return null;
+  const audit = `${Math.round(module.scoreBefore)} → ${Math.round(module.scoreAfter)}`;
+  if (module.checkedScoreBefore == null || module.checkedScoreAfter == null) return { text: audit, audit: "" };
+  const text = `${Math.round(module.checkedScoreBefore)} → ${Math.round(module.checkedScoreAfter)}`;
+  return { text, audit: text === audit ? "" : audit };
+}
 const isSection = (module: ModuleTrend) => module.key !== "miscellaneous" && module.key !== SECURITY_KEY;
 const labelOf = (module: ModuleTrend) => (module.key === SECURITY_KEY ? "App-wide Security" : module.label);
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
-const pct = (value: number, digits = 1) => `${Math.abs(value).toFixed(digits)}%`;
+/** A signed score: +7, −3, 0. */
+const signed = (value: number) => `${value > 0 ? "+" : value < 0 ? "−" : ""}${Math.abs(value)}`;
+const RESULT_WORD = { GAIN: "Gain", LOSS: "Loss", STABLE: "Stable", NOT_ASSESSED: "Not assessed" } as const;
 const base = (file: string) => file.split("/").pop() ?? file;
 const bySeverity = (a: ProblemRow, b: ProblemRow) => (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9) || a.section.localeCompare(b.section);
 const typeLabel = (kind: string) => (kind === "business-logic" ? "Logic" : kind === "ui-divergent" ? "UI" : kind === "security" ? "Security" : "API");
 const cleanArea = (row: ProblemRow) => (row.area.endsWith(row.id) ? row.area.slice(0, -row.id.length).trim() : row.area);
-/** Before → now where lower is better: fewer is positive, more is negative, unchanged is neutral. */
-const lowerIsBetter = (before: number, now: number): Tone => (now < before ? "positive" : now > before ? "negative" : "neutral");
 const sectionWord = (count: number) => (count === 1 ? "section" : "sections");
 
 function day(iso: string | null | undefined, year = false): string {
@@ -73,12 +86,18 @@ function fixedInfo(fixed: ProblemRow[]): string {
 }
 
 function changeBadge(module: ModuleTrend): string {
-  if (module.failed) return `<span class="badge badge-potential">Didn't finish</span>`;
-  if (module.firstCheck) return `<span class="badge badge-potential">First check</span>`;
-  if (module.noCodeChange) return `<span class="badge badge-same">No code change</span>`;
-  if (module.direction === "better") return `<span class="badge badge-up">▲ ${pct(module.percent!, 0)} better</span>`;
-  if (module.direction === "worse") return `<span class="badge badge-down">▼ ${pct(module.percent!, 0)} worse</span>`;
-  return `<span class="badge badge-same">● Same</span>`;
+  if (module.failed) return `<span class="badge badge-potential">Not assessed · didn't finish</span>`;
+  if (module.firstCheck) return `<span class="badge badge-potential">Not assessed · first check</span>`;
+  const score = module.trendScore ?? 0;
+  const head = module.result === "GAIN" ? `<span class="badge badge-up">▲ ${signed(score)} Gain</span>` : module.result === "LOSS" ? `<span class="badge badge-down">▼ ${signed(score)} Loss</span>` : `<span class="badge badge-same">● 0 Stable</span>`;
+  return `${head}${module.noCodeChange ? `<span class="badge badge-same">No code change</span>` : ""}`;
+}
+
+/** The section's score as a sum: Fixed − New = score. */
+function calcLine(module: ModuleTrend): string {
+  if (module.trendScore === null) return "";
+  const part = (label: string, points: number, count: number) => `<span class="calc-part">${label} <b>${points}</b> <span class="calc-n">(${plural(count, "problem")})</span></span>`;
+  return `<div class="calc-line">${part("Fixed", module.resolvedImpact, module.problems.fixed.length)}<span class="calc-op">−</span>${part("New", module.newImpact, newRowsOf(module).length)}<span class="calc-op">=</span><span class="calc-part calc-total calc-${module.result.toLowerCase()}"><b>${signed(module.trendScore)}</b> ${RESULT_WORD[module.result]}</span></div>`;
 }
 
 /** The file most new problems sit in, when at least two share it. */
@@ -93,13 +112,16 @@ function sectionSentence(module: ModuleTrend): string {
   const label = labelOf(module);
   if (module.failed) return `<b>${esc(label)}</b>: the check didn't finish, so there is nothing to compare.`;
   if (module.firstCheck) return `<b>${esc(label)}</b>: first check, nothing to compare yet.`;
-  if (module.noCodeChange) return `<b>${esc(label)}</b>: no code changed since the last check.`;
-  const health = module.scoreBefore !== null && module.scoreAfter !== null ? ` Health ${Math.round(module.scoreBefore)} → ${Math.round(module.scoreAfter)}.` : "";
-  const file = mainFile(module.problems.added);
-  if (module.direction === "better") return `<b>${esc(label)}</b> got <b>better (▲ ${pct(module.percent!, 0)})</b>: ${module.fixed} fixed, ${module.newProblems} new.${health}`;
-  if (module.direction === "worse")
-    return `<b>${esc(label)}</b> got <b>worse (▼ ${pct(module.percent!, 0)})</b>: ${plural(module.newProblems, "new problem")}${file ? `, mostly in <code>${esc(file)}</code>` : ""}${module.cameBack ? `, ${module.cameBack} came back` : ""}.${health}`;
-  return `<b>${esc(label)}</b> stayed about the same: ${module.fixed} fixed, ${module.newProblems} new.${health}`;
+  const h = healthOf(module);
+  const health = h ? ` Health ${h.text}.` : "";
+  const fresh = newRowsOf(module);
+  const file = mainFile(fresh);
+  const facts = `${module.problems.fixed.length} fixed, ${fresh.length} new${file && module.result === "LOSS" ? ` (mostly in <code>${esc(file)}</code>)` : ""}, ${oldRowsOf(module).length} old`;
+  const quiet = module.noCodeChange ? " No code changed, so these differences come from the checker." : "";
+  const score = signed(module.trendScore ?? 0);
+  if (module.result === "GAIN") return `<b>${esc(label)}</b> <b>gained (▲ ${score})</b>: ${facts}.${health}${quiet}`;
+  if (module.result === "LOSS") return `<b>${esc(label)}</b> <b>lost (▼ ${score})</b>: ${facts}.${health}${quiet}`;
+  return `<b>${esc(label)}</b> is <b>stable (0)</b>: ${facts}.${health}${quiet}`;
 }
 
 function fileList(files: string[], platform: "android" | "ios"): string {
@@ -127,46 +149,103 @@ function problemCards(prefix: string, rows: ProblemRow[], empty: string, badge =
   return [...rows].sort(bySeverity).map((row, i) => problemCard(`${prefix}-${i}`, row, i === 0, badge)).join("");
 }
 
-/** Line chart of health over time, in the report palette. */
+/** "High 5, Medium 3, Low 1" from the configured weights. */
+function weightsText(): string {
+  return ["high", "medium", "low"].map((key) => `${key[0].toUpperCase()}${key.slice(1)} ${SEVERITY_WEIGHTS[key]}`).join(", ");
+}
+
+/** One problem, with the points it adds to or takes from the score (none for old problems). */
+function problemRow(row: ProblemRow, points: number | null): string {
+  const tag =
+    row.fixCheck && row.fixCheck.verdict !== "fixed"
+      ? ` <span class="nf-tag" title="${esc(row.fixCheck.reason)}">not fixed · ${esc(NOT_FIXED_TAG[row.fixCheck.verdict])}</span>`
+      : row.newCheck && EXISTED_TAG[row.newCheck.verdict]
+        ? ` <span class="nf-tag" title="${esc(row.newCheck.reason)}">not new · ${esc(EXISTED_TAG[row.newCheck.verdict])}</span>`
+        : "";
+  return `<div class="mini-row"><span class="badge ${sevClass(row.severity)}">${esc(row.severity)}</span> ${esc(cleanArea(row))} <span class="mini-id">${esc(row.id)}</span>${tag}${
+    points === null ? "" : `<span class="pts ${points > 0 ? "pts-up" : points < 0 ? "pts-down" : ""}">${signed(points)}</span>`
+  }</div>`;
+}
+
+/** One section's problems in three columns: New and Fixed make the score; Old is not scored. */
+function moveGrid(module: ModuleTrend): string {
+  const p = module.problems;
+  const fresh = newRowsOf(module);
+  const old = oldRowsOf(module);
+  const sum = (rows: ProblemRow[]) => rows.reduce((total, row) => total + severityWeight(row.severity), 0);
+  const rows = (items: ProblemRow[], sign: 1 | -1 | null, empty: string) =>
+    items.length ? [...items].sort(bySeverity).map((row) => problemRow(row, sign === null ? null : sign * severityWeight(row.severity))).join("") : `<span class="none-label">${esc(empty)}</span>`;
+  const pane = (tone: Tone, label: string, count: number, points: string, body: string) =>
+    `<div class="move-pane"><div class="split-label move-${tone}"><span class="platform-dot"></span>${label} · ${count}<span class="move-pts">${points}</span></div><div class="split-code prose">${body}</div></div>`;
+  return `<div class="split-view move-grid">${[
+    pane(fresh.length ? "negative" : "neutral", "New", fresh.length, signed(-sum(fresh)), rows(fresh, -1, "No new problems.")),
+    pane(p.fixed.length ? "positive" : "neutral", "Fixed", p.fixed.length, signed(sum(p.fixed)), rows(p.fixed, 1, "Nothing fixed.")),
+    pane("neutral", "Old", old.length, "not scored", rows(old, null, "No old problems.")),
+  ].join("")}</div>`;
+}
+
+/** Every section's calculation in one table: new and fixed, by count and weighted impact. */
+function scoreTable(trajectory: Trajectory): string {
+  const newRows = (module: ModuleTrend) => newRowsOf(module).length;
+  const line = (label: string, assessed: boolean, newCount: number, newImpact: number, fixedCount: number, fixedImpact: number, score: number | null, result: ModuleTrend["result"], bold = false) =>
+    `<tr><td>${bold ? `<b>${esc(label)}</b>` : esc(label)}</td><td class="num">${assessed ? newCount : "—"}</td><td class="num">${assessed ? newImpact : "—"}</td><td class="num">${assessed ? fixedCount : "—"}</td><td class="num">${assessed ? fixedImpact : "—"}</td><td class="num"><b>${score === null ? "—" : signed(score)}</b></td><td><span class="result result-${result.toLowerCase()}">${RESULT_WORD[result]}</span></td></tr>`;
+  const sections = trajectory.modules;
+  const assessed = sections.filter((module) => module.trendScore !== null);
+  const body = sections.map((module) => line(labelOf(module), module.trendScore !== null, newRows(module), module.newImpact, module.problems.fixed.length, module.resolvedImpact, module.trendScore, module.result)).join("");
+  const foot = line("All sections", trajectory.trendScore !== null, assessed.reduce((n, m) => n + newRows(m), 0), trajectory.newImpact, assessed.reduce((n, m) => n + m.problems.fixed.length, 0), trajectory.resolvedImpact, trajectory.trendScore, trajectory.result, true);
+  return `<details class="score-table-wrap"><summary>Trend score for every section (table)</summary><div class="table-scroll"><table class="hot-table score-table"><thead><tr><th>Section</th><th class="num">New</th><th class="num">New impact</th><th class="num">Fixed</th><th class="num">Fixed impact</th><th class="num">Trend score</th><th>Trend</th></tr></thead><tbody>${body}</tbody><tfoot>${foot}</tfoot></table></div></details>`;
+}
+
+/** Line chart of health over time, scaled to the data so the pattern shows, in the report palette. */
 function chart(points: { date: string; score: number }[], small = false): string {
   if (points.length < 2) return small ? "" : `<p class="chart-empty">Health over time appears after two or more checks.</p>`;
   const recent = points.slice(-10);
-  const W = small ? 260 : 760;
-  const H = small ? 70 : 240;
-  const L = small ? 6 : 40;
-  const R = small ? 22 : 24;
-  const T = small ? 12 : 20;
-  const B = small ? 8 : 36;
+  const W = small ? 300 : 760;
+  const H = small ? 96 : 260;
+  const L = small ? 26 : 44;
+  const R = small ? 26 : 28;
+  const T = small ? 20 : 28;
+  const B = small ? 22 : 36;
+  // y range: the data with some room, at least 20 points tall, on 5-point steps, inside 0..100.
+  const values = recent.map((p) => p.score);
+  let lo = Math.max(0, Math.floor((Math.min(...values) - 5) / 5) * 5);
+  let hi = Math.min(100, Math.ceil((Math.max(...values) + 5) / 5) * 5);
+  while (hi - lo < 20) {
+    if (hi < 100) hi += 5;
+    if (hi - lo < 20 && lo > 0) lo -= 5;
+  }
   const x = (i: number) => L + (i * (W - L - R)) / (recent.length - 1);
-  const y = (score: number) => T + ((100 - score) * (H - T - B)) / 100;
-  const grid = small
-    ? ""
-    : [0, 25, 50, 75, 100].map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" class="c-grid"/><text x="${L - 10}" y="${y(v) + 4}" class="c-axis" text-anchor="end">${v}</text>`).join("");
-  const area = `M${x(0)},${y(0)} ${recent.map((p, i) => `L${x(i).toFixed(1)},${y(p.score).toFixed(1)}`).join(" ")} L${x(recent.length - 1)},${y(0)} Z`;
+  const y = (score: number) => T + ((hi - score) * (H - T - B)) / (hi - lo);
+  // Big chart: round gridlines (every 5, 10, 20 or 25 points, at most 6 lines); the range snaps to them.
+  const step = [5, 10, 20, 25].find((size) => Math.ceil(hi / size) - Math.floor(lo / size) <= 5) ?? 25;
+  if (!small) {
+    lo = Math.floor(lo / step) * step;
+    hi = Math.ceil(hi / step) * step;
+  }
+  const ticks = small ? [lo, hi] : Array.from({ length: Math.round((hi - lo) / step) + 1 }, (_, k) => lo + k * step);
+  const grid = ticks.map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" class="c-grid"/><text x="${L - 8}" y="${y(v) + 4}" class="c-axis" text-anchor="end">${v}</text>`).join("");
+  const area = `M${x(0)},${y(lo)} ${recent.map((p, i) => `L${x(i).toFixed(1)},${y(p.score).toFixed(1)}`).join(" ")} L${x(recent.length - 1)},${y(lo)} Z`;
   const line = recent.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.score).toFixed(1)}`).join(" ");
   const dots = recent
     .map((p, i) => {
       const last = i === recent.length - 1;
-      return `<circle cx="${x(i)}" cy="${y(p.score)}" r="${last ? (small ? 4 : 6) : small ? 2.5 : 4}" class="c-dot${last ? " last" : ""}"><title>${esc(day(p.date, true))}: ${p.score}</title></circle>${
-        last ? `<text x="${x(i) + (small ? 6 : 0)}" y="${y(p.score) - (small ? 6 : 12)}" text-anchor="${small ? "start" : "middle"}" class="c-value">${p.score}</text>` : ""
-      }`;
+      const first = i === 0;
+      // Value above each point on the big chart; first and last only on the small one. Anchored so it never leaves the box.
+      const label = !small || first || last ? `<text x="${x(i)}" y="${y(p.score) - (small ? 8 : 12)}" text-anchor="${first ? "start" : last ? "end" : "middle"}" class="c-value${last ? "" : " c-value-muted"}">${p.score}</text>` : "";
+      return `<circle cx="${x(i)}" cy="${y(p.score)}" r="${last ? (small ? 4 : 6) : small ? 2.5 : 4}" class="c-dot${last ? " last" : ""}"><title>${esc(day(p.date, true))}: ${p.score}</title></circle>${label}`;
     })
     .join("");
-  const labels = small ? "" : recent.map((p, i) => `<text x="${x(i)}" y="${H - 10}" text-anchor="middle" class="c-axis">${esc(day(p.date))}</text>`).join("");
-  return `<svg class="${small ? "spark" : "chart"}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Health over the last ${recent.length} checks">${grid}<path d="${area}" class="c-area"/><path d="${line}" class="c-line"/>${dots}${labels}</svg>`;
+  const labels = small
+    ? `<text x="${x(0)}" y="${H - 4}" text-anchor="start" class="c-axis">${esc(day(recent[0].date))}</text><text x="${x(recent.length - 1)}" y="${H - 4}" text-anchor="end" class="c-axis">${esc(day(recent[recent.length - 1].date))}</text>`
+    : recent.map((p, i) => `<text x="${x(i)}" y="${H - 10}" text-anchor="middle" class="c-axis">${esc(day(p.date))}</text>`).join("");
+  return `<svg class="${small ? "spark" : "chart"}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Health over the last ${recent.length} checks, from ${recent[0].score} to ${recent[recent.length - 1].score}">${grid}<path d="${area}" class="c-area"/><path d="${line}" class="c-line"/>${dots}${labels}</svg>`;
 }
 
-function fixFirst(trajectory: Trajectory): { row: ProblemRow; tag: string }[] {
-  const added = trajectory.modules.flatMap((module) => module.problems.added);
-  const back = trajectory.modules.flatMap((module) => module.problems.cameBack);
-  const picks: { row: ProblemRow; tag: string }[] = [];
-  const push = (rows: ProblemRow[], tag: string) => {
-    for (const row of [...rows].sort(bySeverity)) if (picks.length < 3 && !picks.some((pick) => pick.row === row)) picks.push({ row, tag });
-  };
-  push(back.filter((row) => row.serious), "Came back");
-  push(added.filter((row) => row.serious), "New");
-  push(back.filter((row) => row.severity === "High"), "Came back");
-  push(added.filter((row) => row.severity === "High"), "New");
+/** The most serious new problems: Critical / High security first, then High. */
+function fixFirst(trajectory: Trajectory): ProblemRow[] {
+  const fresh = trajectory.modules.flatMap(newRowsOf);
+  const picks: ProblemRow[] = [];
+  for (const row of [...fresh.filter((item) => item.serious), ...fresh.filter((item) => item.severity === "High")].sort(bySeverity)) if (picks.length < 3 && !picks.includes(row)) picks.push(row);
   return picks;
 }
 
@@ -186,66 +265,43 @@ export function renderTrendReport(trajectory: Trajectory): string {
   const sprint = sprintOf(trajectory.androidBranch) ?? sprintOf(trajectory.iosBranch);
   const sections = trajectory.modules.filter(isSection);
   const scopeText = trajectory.scope === "modules" ? sections.map((module) => module.label).join(", ") : "Whole Project";
-  const added = trajectory.modules.flatMap((module) => module.problems.added);
-  const fixed = trajectory.modules.flatMap((module) => module.problems.fixed);
-  const cameBack = trajectory.modules.flatMap((module) => module.problems.cameBack);
+  const assessedModules = trajectory.modules.filter((module) => module.trendScore !== null);
+  const added = assessedModules.flatMap(newRowsOf);
+  const fixed = assessedModules.flatMap((module) => module.problems.fixed);
   const seenBefore = trajectory.modules.flatMap((module) => module.problems.seenBefore ?? []);
-  const changedRows = trajectory.modules.flatMap((module) => module.problems.changed ?? []);
   const title = `${app}${sprint ? ` ${sprint}` : ""} Trend Report`;
   const since = trajectory.comparedWith ? `the ${day(trajectory.comparedWith)} check` : "the last check";
 
-  // ---- overview cards: Change; Health / New / Fixed / Came back; Serious security / Big issues open
-  const changeTone: Tone = trajectory.firstCheck || trajectory.noCodeChange || trajectory.direction === "same" ? "neutral" : trajectory.direction === "better" ? "positive" : "negative";
-  const changeValue = trajectory.firstCheck
-    ? "First check"
-    : trajectory.noCodeChange
-      ? "● No code change"
-      : trajectory.direction === "same"
-        ? "● About the same"
-        : `${trajectory.direction === "better" ? "▲" : "▼"} ${pct(trajectory.percent!)}`;
+  // ---- overview cards: Change (fixed − new); Health / New / Fixed / Old
+  const changeTone: Tone = trajectory.result === "GAIN" ? "positive" : trajectory.result === "LOSS" ? "negative" : "neutral";
+  const total = trajectory.trendScore ?? 0;
+  const changeValue = trajectory.firstCheck ? "First check" : `${trajectory.result === "GAIN" ? "▲" : trajectory.result === "LOSS" ? "▼" : "●"} ${signed(total)} ${RESULT_WORD[trajectory.result]}`;
   const changeSub = trajectory.firstCheck
     ? "nothing to compare yet"
-    : trajectory.noCodeChange
-      ? `since ${since}`
-      : `${trajectory.direction === "worse" ? "worse" : trajectory.direction === "better" ? "better" : "about the same"} than ${since}${trajectory.scope === "modules" ? " (these sections)" : ""}`;
-  const healthBefore = trajectory.healthBefore ?? 0;
-  const healthAfter = trajectory.healthAfter ?? 0;
+    : `since ${since}${trajectory.scope === "modules" ? " (these sections)" : ""}: fixed ${trajectory.resolvedImpact} − new ${trajectory.newImpact}${trajectory.noCodeChange ? " · no code changed" : ""}`;
+  const checkedHealth = trajectory.checkedHealthBefore != null && trajectory.checkedHealthAfter != null;
+  const healthBefore = (checkedHealth ? trajectory.checkedHealthBefore : trajectory.healthBefore) ?? 0;
+  const healthAfter = (checkedHealth ? trajectory.checkedHealthAfter : trajectory.healthAfter) ?? 0;
   const healthTone: Tone = trajectory.firstCheck ? "neutral" : healthAfter > healthBefore ? "positive" : healthAfter < healthBefore ? "negative" : "neutral";
-  const big = trajectory.bigOpen - trajectory.bigOpenBefore;
   const code = trajectory.codeChanges;
   const codeTotal = code.android === null && code.ios === null ? null : (code.android ?? 0) + (code.ios ?? 0);
   const cards = `<div class="glass-rows">
 <div class="glass-row one">${glassStat("Change", changeValue, changeSub, changeTone, "hero-card")}</div>
-<div class="glass-row four">${[
-    glassStat("Health score", trajectory.firstCheck ? `${trajectory.healthAfter ?? "—"}` : `${trajectory.healthBefore ?? "—"} → ${trajectory.healthAfter ?? "—"}`, "out of 100", healthTone),
-    glassStat("New problems", trajectory.newProblems, "in code that changed", trajectory.newProblems ? "negative" : "positive"),
-    glassStat("Problems fixed", trajectory.fixed, "gone since last check", trajectory.fixed ? "positive" : "neutral", "", infoTip(fixedInfo(trajectory.modules.flatMap((module) => module.problems.fixed)))),
-    glassStat("Old problems", oldProblemsCount(trajectory), "already reported before", "neutral"),
-  ].join("")}</div>
-<div class="glass-row two">${[
-    glassStat("Serious security", trajectory.newSerious, "new Critical / High", trajectory.newSerious ? "negative" : "positive"),
-    glassStat(
-      "Big issues open",
-      trajectory.bigOpen,
-      trajectory.firstCheck ? "High severity, open now" : big === 0 ? "same as last time" : `${Math.abs(big)} ${big < 0 ? "fewer" : "more"} than last time`,
-      trajectory.bigOpen ? "negative" : "positive",
-    ),
+<div class="glass-row three">${[
+    glassStat("New problems", added.length, `−${trajectory.newImpact} points`, added.length ? "negative" : "positive"),
+    glassStat("Problems fixed", fixed.length, `+${trajectory.resolvedImpact} points`, fixed.length ? "positive" : "neutral", "", infoTip(fixedInfo(fixed))),
+    checkedHealth
+      ? glassStat("Health score", `${healthBefore} → ${healthAfter}`, `checked in code · the audits said ${trajectory.healthBefore ?? "—"} → ${trajectory.healthAfter ?? "—"}`, healthTone, "", infoTip("Starts from the earlier audit's score (100 minus points for every open problem), less the problems that audit missed but the earlier code already had. It then moves only by real fixes (up) and real new problems (down), as checked in the code. Problems dropped from the report without a fix, or rated differently this time, do not move it."))
+      : glassStat("Health score", trajectory.firstCheck ? `${trajectory.healthAfter ?? "—"}` : `${trajectory.healthBefore ?? "—"} → ${trajectory.healthAfter ?? "—"}`, "audit score out of 100", healthTone, "", infoTip("The audit's own score for the code as it is now. It counts every open problem, so it can stay flat while the trend (fixed − new) moves.")),
   ].join("")}</div>
 </div>`;
 
   const happened = [
-    ...sections.map(sectionSentence),
-    ...trajectory.modules
-      .filter((module) => module.key === SECURITY_KEY && module.percent !== null)
-      .map((module) =>
-        module.newSerious
-          ? `<b>Security</b>: <b>${plural(module.newSerious, "new serious risk")}</b> in ${esc([...module.problems.added, ...module.problems.cameBack].filter((row) => row.serious).map(cleanArea).join(", "))}.`
-          : sectionSentence(module),
-      ),
+    ...trajectory.modules.map(sectionSentence),
     ...(trajectory.wholeApp
       ? [
           `<b>Whole app</b>: ${
-            trajectory.wholeApp.direction === "same" ? "about the same" : `${trajectory.wholeApp.direction === "better" ? "▲" : "▼"} ${pct(trajectory.wholeApp.percent)} ${trajectory.wholeApp.direction}`
+            trajectory.wholeApp.direction === "same" ? "stable (0)" : `${trajectory.wholeApp.direction === "better" ? "▲" : "▼"} ${signed(trajectory.wholeApp.trendScore)} ${trajectory.wholeApp.direction === "better" ? "gain" : "loss"}`
           } since the ${esc(day(trajectory.wholeApp.since))} full check (${plural(trajectory.wholeApp.notRechecked, "section")} not rechecked).`,
         ]
       : []),
@@ -257,11 +313,11 @@ ${cards}
 ${secHead("What happened")}
 <div class="notice happened"><span class="notice-icon">✎</span><ul>${happened.map((line) => `<li>${line}</li>`).join("")}</ul></div>
 ${secHead("Fix first")}
-${picks.length ? picks.map((pick, i) => problemCard(`fix-${i}`, pick.row, i === 0, `<span class="badge ${pick.tag === "New" ? "badge-drift" : "badge-down"}">${esc(pick.tag)}</span>`)).join("") : notice("Nothing urgent: no new or returning High-severity problem.", "✓")}
+${picks.length ? picks.map((row, i) => problemCard(`fix-${i}`, row, i === 0, `<span class="badge badge-drift">New</span>`)).join("") : notice("Nothing urgent: no new High-severity problem.", "✓")}
 ${secHead("Health over time")}
 <div class="stat-card chart-card">${chart(trajectory.healthHistory ?? [])}<div class="chart-caption">Average health of ${esc(scopeText === "Whole Project" ? "all sections" : scopeText)}, one point per day.</div></div>
 ${notice(
-  `<strong>How to read this.</strong> ▲ better · ▼ worse · ● about the same. Bigger problems count more. A problem in code nobody changed is treated as checker noise, and a change under 5% may be noise too, so watch the trend over several checks.${
+  `<strong>How the trend is worked out.</strong> Each problem weighs its severity: ${weightsText()}. <b>Trend score = fixed − new.</b> Only problems that are new since the last report and problems that were fixed count${trajectory.fixCheck ? " (a problem counts as fixed only when the new code shows it fixed)" : ""}. Problems reported before (still open, or back from an older report) do not count. Above 0 is a <b>Gain</b>, below 0 a <b>Loss</b>, 0 is <b>Stable</b>; a section with nothing to compare is <b>Not assessed</b>.${
     ` <a href="parity-report.html">Open the full parity report →</a>`
   }`,
   "ℹ",
@@ -271,53 +327,46 @@ ${notice(
   // ---- sections
   const sectionCards = trajectory.modules
     .map((module, i) => {
-      const health = module.scoreBefore !== null && module.scoreAfter !== null ? `<span class="badge badge-same">Health ${Math.round(module.scoreBefore)} → ${Math.round(module.scoreAfter)}</span>` : "";
-      const list = (rows: ProblemRow[], empty: string) =>
-        rows.length
-          ? [...rows].sort(bySeverity).map((row) => `<div class="mini-row"><span class="badge ${sevClass(row.severity)}">${esc(row.severity)}</span> ${esc(cleanArea(row))} <span class="mini-id">${esc(row.id)}</span></div>`).join("")
-          : `<span class="none-label">${esc(empty)}</span>`;
+      const h = healthOf(module);
+      const health = h ? `<span class="badge badge-same">Health ${h.text}</span>` : "";
       const body = `<div class="impact-bar">${sectionSentence(module)}${module.baselineDate ? ` <span class="muted-note">Compared with ${esc(day(module.baselineDate))}.</span>` : ""}</div>
 ${module.history.length > 1 ? `<div class="spark-row"><span class="spark-label">Health over time</span>${chart(module.history, true)}</div>` : ""}
-<div class="split-view"><div class="split-pane"><div class="split-label android"><span class="platform-dot"></span>New problems · ${module.newProblems}</div><div class="split-code prose">${list(module.problems.added, "No new problems.")}</div></div><div class="split-pane"><div class="split-label ios"><span class="platform-dot"></span>Fixed · ${module.fixed}</div><div class="split-code prose">${list(module.problems.fixed, "Nothing fixed.")}</div></div></div>`;
-      const chip = module.key === SECURITY_KEY ? "SECURITY" : module.scoreAfter !== null ? `${Math.round(module.scoreAfter)}/100` : "—";
+${calcLine(module)}
+${moveGrid(module)}`;
+      const chip = module.key === SECURITY_KEY ? "SECURITY" : module.scoreAfter !== null ? `${Math.round(module.checkedScoreAfter ?? module.scoreAfter)}/100` : "—";
       return card(`section-${i}`, cardHead(chip, labelOf(module)), `${changeBadge(module)}${health}`, body, i === 0);
     })
     .join("");
-  const count = (direction: "better" | "same" | "worse") => sections.filter((module) => module.direction === direction).length;
+  const count = (result: "GAIN" | "STABLE" | "LOSS" | "NOT_ASSESSED") => trajectory.modules.filter((module) => module.result === result).length;
+  const notAssessed = count("NOT_ASSESSED");
   const sectionsTab = `<section id="sec-sections" class="section">${statBar([
-    glassStat("Sections checked", sections.length, trajectory.totalSections && trajectory.scope === "modules" ? `of ${trajectory.totalSections} in the app` : scopeText, "neutral"),
-    glassStat("Got better", count("better"), sectionWord(count("better")), count("better") ? "positive" : "neutral"),
-    glassStat("About the same", count("same"), sectionWord(count("same")), "neutral"),
-    glassStat("Got worse", count("worse"), sectionWord(count("worse")), count("worse") ? "negative" : "positive"),
-  ])}${sectionCards}</section>`;
+    glassStat("Sections checked", trajectory.modules.length, `${trajectory.totalSections && trajectory.scope === "modules" ? `of ${trajectory.totalSections} in the app` : scopeText}${notAssessed ? ` · ${notAssessed} not assessed` : ""}`, "neutral"),
+    glassStat("Gain", count("GAIN"), sectionWord(count("GAIN")), count("GAIN") ? "positive" : "neutral"),
+    glassStat("Stable", count("STABLE"), sectionWord(count("STABLE")), "neutral"),
+    glassStat("Loss", count("LOSS"), sectionWord(count("LOSS")), count("LOSS") ? "negative" : "positive"),
+  ])}${scoreTable(trajectory)}${sectionCards}</section>`;
 
   // ---- problem tabs
-  const stillOpen = trajectory.modules.flatMap((module) => module.problems.stillOpen);
-  const oldCount = oldProblemsCount(trajectory);
   const logicNote = trajectory.logicCheck && trajectory.logicCheck.status !== "skipped"
-    ? notice(`Only problems introduced since the last check. Each one was checked <strong>by its logic</strong> against the earlier reports of this product (any section); the ones already reported before are under <em>Old problems</em>.${trajectory.logicCheck.status !== "done" ? ` The check was ${esc(trajectory.logicCheck.status)}: ${esc(trajectory.logicCheck.note)}.` : ""}`, "ℹ")
+    ? notice(`Only problems introduced since the last check. Each one was checked <strong>by its logic</strong> against the earlier reports of this product (any section); the ones already reported before are left out and do not count.${trajectory.logicCheck.status !== "done" ? ` The check was ${esc(trajectory.logicCheck.status)}: ${esc(trajectory.logicCheck.note)}.` : ""}`, "ℹ")
     : "";
-  const newTab = `<section id="sec-new" class="section">${secHead(`New problems · ${added.length}`)}${logicNote}${problemCards("new", added, "No new problems since the last check.")}</section>`;
-  const fixedTab = `<section id="sec-fixed" class="section">${secHead(`Fixed since last check · ${fixed.length}`).replace("</h2>", `${infoTip(fixedInfo(fixed))}</h2>`)}${problemCards("fixed", fixed, "Nothing fixed since the last check.", `<span class="badge badge-up">Fixed</span>`)}</section>`;
-  // Old problems: everything in this report that is not new — moved out of "new" by the logic check
-  // (same problem / same area changed), still open from the previous report, and back from an older one.
-  const oldTab = `<section id="sec-old" class="section">${secHead(`Old problems · ${oldCount}`)}${notice("Problems that were already reported in an earlier check of this product. They are not new in this sprint.", "≡")}${
-    oldCount === 0 ? notice("No old problems.", "✓") : ""
-  }${seenBefore.length ? `<h3 class="old-group">Marked new, but already in the previous report (logic check) · ${seenBefore.length}</h3>${judgedCards("seen", seenBefore, "", `<span class="badge badge-potential">Seen before</span>`)}` : ""}${
-    changedRows.length ? `<h3 class="old-group">Marked new, same area reported before with different behaviour (logic check) · ${changedRows.length}</h3>${judgedCards("changed", changedRows, "", `<span class="badge badge-drift">Changed</span>`)}` : ""
-  }${stillOpen.length ? `<h3 class="old-group">Still open from the previous report · ${stillOpen.length}</h3>${problemCards("open", stillOpen, "", `<span class="badge badge-potential">Still open</span>`)}` : ""}${cameBack.length ? `<h3 class="old-group">In an older report, missing from the last one, back now · ${cameBack.length}</h3>${problemCards("back", cameBack, "", `<span class="badge badge-down">Came back</span>`)}` : ""}</section>`;
-
+  const nc = trajectory.newCheck;
+  const newNote = nc
+    ? notice(`<strong>Checked against the earlier code.</strong> ${nc.checked} problems were reported for the first time. Only those the earlier code did not have count as new: <b>${nc.introduced}</b> introduced by a change, and ${nc.cantTell} that could not be told either way (counted as new to be safe). The other ${nc.existed + nc.codeUnchanged} were already in the earlier code (${nc.codeUnchanged} in code that did not change), so they do not count.${nc.note ? ` ${esc(nc.note)}` : ""}`, "ℹ")
+    : "";
+  const newCards = added.length
+    ? [...added].sort(bySeverity).map((row, i) => problemCard(`new-${i}`, row, i === 0, `<span class="badge badge-drift">New</span>`, row.newCheck ? `<strong>${row.newCheck.verdict === "introduced" ? "Introduced by a change" : "Could not be told"}:</strong> ${esc(row.newCheck.reason)}${row.newCheck.evidence ? `<br><strong>Where:</strong> <span class="path-inline">${esc(row.newCheck.evidence)}</span>` : ""}` : "")).join("")
+    : notice("No new problems since the last check.", "✓");
+  const newTab = `<section id="sec-new" class="section">${secHead(`New problems · ${added.length}`)}${logicNote}${newNote}${newCards}</section>`;
+  const fc = trajectory.fixCheck;
+  const fixNote = fc
+    ? notice(`<strong>Checked against the new code.</strong> ${fc.checked} problems from the last report were not reported this time. Only the <b>${fc.fixed}</b> the new code shows fixed count here. The other ${fc.checked - fc.fixed} do not count: ${fc.codeUnchanged} in code that did not change, ${fc.stillThere} still in the code, ${fc.cantTell} could not be confirmed.${fc.note ? ` ${esc(fc.note)}` : ""}`, "ℹ")
+    : "";
+  const fixedCards = fixed.length
+    ? [...fixed].sort(bySeverity).map((row, i) => problemCard(`fixed-${i}`, row, i === 0, `<span class="badge badge-up">Fixed</span>`, row.fixCheck ? `<strong>Fixed in code:</strong> ${esc(row.fixCheck.reason)}${row.fixCheck.evidence ? `<br><strong>Where:</strong> <span class="path-inline">${esc(row.fixCheck.evidence)}</span>` : ""}` : "")).join("")
+    : notice("Nothing fixed since the last check.", "✓");
+  const fixedTab = `<section id="sec-fixed" class="section">${secHead(`Fixed since last check · ${fixed.length}`).replace("</h2>", `${infoTip(fixedInfo(fixed))}</h2>`)}${fixNote}${fixedCards}</section>`;
   // ---- hotspots
-  const mixCards = TYPE_ORDER.filter((type) => trajectory.mix[type]).map((type) => {
-    const m = trajectory.mix[type];
-    const d = m.now - m.before;
-    return glassStat(
-      `${type} problems`,
-      trajectory.firstCheck ? m.now : `${m.before} → ${m.now}`,
-      trajectory.firstCheck ? "open now" : d === 0 ? "no change" : `${Math.abs(d)} ${d < 0 ? "fewer" : "more"}`,
-      trajectory.firstCheck ? "neutral" : lowerIsBetter(m.before, m.now),
-    );
-  });
   const hotRows = trajectory.hotspots
     .map(
       (spot) =>
@@ -330,7 +379,6 @@ ${module.history.length > 1 ? `<div class="spark-row"><span class="spark-label">
     .map((row: OpenRow, i) => problemCard(`old-${i}`, row, i === 0, `<span class="badge badge-potential">Open since ${esc(day(row.since))}</span>`, `<strong>Found in:</strong> ${row.checks} checks`))
     .join("");
   const hotTab = `<section id="sec-hot" class="section">
-${mixCards.length ? statBar(mixCards) : ""}
 ${secHead("Files with the most open problems")}
 ${hotRows ? `<div class="api-table-wrap"><table class="hot-table"><thead><tr><th>File</th><th>Platform</th><th class="num">Open problems</th><th class="num">High</th></tr></thead><tbody>${hotRows}</tbody></table></div>` : notice("No open problem cites a file.", "✓")}
 ${secHead("Open the longest")}
@@ -342,7 +390,6 @@ ${longest || notice("No problem has stayed open across several checks.", "✓")}
     { key: "sections", label: "Sections", count: String(trajectory.modules.length), hot: false },
     { key: "new", label: "New", count: String(added.length), hot: added.length > 0 },
     { key: "fixed", label: "Fixed", count: String(fixed.length), hot: false },
-    { key: "old", label: "Old problems", count: String(oldCount), hot: false },
     { key: "hot", label: "Hotspots", count: "", hot: false },
   ];
   const meta = {
@@ -368,8 +415,9 @@ ${longest || notice("No problem has stayed open across several checks.", "✓")}
   .glass-row.one { grid-template-columns: 1fr; }
   .glass-row.four { grid-template-columns: repeat(4, 1fr); }
   .glass-row.two { grid-template-columns: repeat(2, 1fr); }
-  @media (max-width: 900px) { .glass-row.four { grid-template-columns: 1fr 1fr; } }
-  @media (max-width: 560px) { .glass-row.four, .glass-row.two { grid-template-columns: 1fr; } }
+  .glass-row.three { grid-template-columns: repeat(3, 1fr); }
+  @media (max-width: 900px) { .glass-row.four { grid-template-columns: 1fr 1fr; } .glass-row.three { grid-template-columns: 1fr; } }
+  @media (max-width: 560px) { .glass-row.four, .glass-row.three, .glass-row.two { grid-template-columns: 1fr; } }
   .glass-positive { --g1: rgba(46,170,98,0.13);  --g2: rgba(46,170,98,0.04);  --gb: rgba(46,170,98,0.22); }
   .glass-negative { --g1: rgba(226,74,62,0.13);  --g2: rgba(226,74,62,0.04);  --gb: rgba(226,74,62,0.22); }
   .glass-neutral  { --g1: rgba(74,127,167,0.12); --g2: rgba(74,127,167,0.03); --gb: rgba(74,127,167,0.20); }
@@ -390,7 +438,8 @@ ${longest || notice("No problem has stayed open across several checks.", "✓")}
   /* charts */
   .chart-card { padding: 24px 24px 16px; margin-bottom: 32px; }
   .chart { width: 100%; height: auto; display: block; }
-  .spark { width: 260px; max-width: 100%; height: auto; }
+  .spark { width: 300px; max-width: 100%; height: auto; }
+  .c-value-muted { fill: var(--text-tertiary); font-size: 12px; font-weight: 600; }
   .c-grid { stroke: rgba(26,61,99,0.12); stroke-width: 1; }
   .c-axis { fill: var(--text-tertiary); font-size: 12px; font-family: var(--sans); }
   .c-area { fill: rgba(74,127,167,0.12); }
@@ -403,7 +452,38 @@ ${longest || notice("No problem has stayed open across several checks.", "✓")}
   .spark-label { font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--text-tertiary); }
   .mini-row { padding: 6px 0; border-bottom: 1px solid rgba(26,61,99,0.08); font-size: 14px; } .mini-row:last-child { border-bottom: 0; }
   .mini-id, .muted-note { color: var(--text-tertiary); font-size: 12px; }
-  .info-tip { position: relative; display: inline-flex; align-items: center; justify-content: center; margin-left: 6px; padding: 2px; border-radius: 50%; color: var(--text-tertiary); cursor: pointer; vertical-align: middle; transition: color .15s; }
+  /* section problems: New │ Fixed │ Old */
+  .split-view.move-grid { grid-template-columns: repeat(3, minmax(0,1fr)); gap: 1px; background: rgba(26,61,99,0.14); }
+  .move-pts { margin-left: auto; letter-spacing: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .nf-tag { display: inline-block; margin-left: 6px; padding: 0 8px; border-radius: 999px; font: 600 11px var(--sans); color: var(--text-tertiary); background: rgba(74,127,167,0.12); white-space: nowrap; }
+  .path-inline { font: 12px var(--mono); overflow-wrap: anywhere; }
+  .pts { float: right; margin-left: 8px; font: 600 12px var(--mono); color: var(--text-tertiary); }
+  .pts-up { color: #1f7a45; } .pts-down { color: #b3372d; }
+  .calc-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; margin: 16px 32px 0; font-size: 14px; color: var(--text-primary); }
+  @media (max-width: 800px) { .calc-line { margin: 14px 20px 0; } }
+  .calc-part b { font-size: 16px; font-variant-numeric: tabular-nums; }
+  .calc-n { color: var(--text-tertiary); font-size: 12px; }
+  .calc-op { color: var(--text-tertiary); font-weight: 600; }
+  .calc-total { padding: 2px 10px; border-radius: 999px; background: rgba(74,127,167,0.12); }
+  .calc-total.calc-gain { background: #e3f3e8; } .calc-total.calc-loss { background: #fbe6e4; }
+  .calc-open { margin-left: auto; color: var(--text-tertiary); font-size: 12px; }
+  .score-table-wrap { margin: 0 0 28px; border: 1px solid var(--border); border-radius: 16px; background: var(--bg-panel); }
+  .score-table-wrap summary { cursor: pointer; padding: 14px 20px; font-weight: 600; color: var(--text-primary); }
+  .table-scroll { overflow-x: auto; padding: 0 8px 12px; }
+  .score-table td, .score-table th { white-space: nowrap; }
+  .score-table tfoot td { border-top: 2px solid var(--border); }
+  .result { display: inline-block; padding: 1px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: rgba(74,127,167,0.12); }
+  .result-gain { background: #e3f3e8; } .result-loss { background: #fbe6e4; }
+  .move-pane { background: #f6fafd; display: flex; flex-direction: column; min-width: 0; }
+  .move-pane .split-label { background: #F6FAFD; color: #1A3D63; flex-wrap: wrap; row-gap: 2px; letter-spacing: 0.05em; } .move-pane .platform-dot { flex-shrink: 0; }
+  .move-pane .split-code { flex: 1; font-family: var(--sans); }
+  .move-pane .mini-row { font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+  .move-positive .platform-dot { background: #2eaa62; }
+  .move-negative .platform-dot { background: #e24a3e; }
+  .move-neutral .platform-dot { background: var(--paytm); }
+  .move-delta { font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--text-tertiary); }
+  @media (max-width: 900px) { .split-view.move-grid { grid-template-columns: minmax(0,1fr); } }
+    .info-tip { position: relative; display: inline-flex; align-items: center; justify-content: center; margin-left: 6px; padding: 2px; border-radius: 50%; color: var(--text-tertiary); cursor: pointer; vertical-align: middle; transition: color .15s; }
   .info-icon { width: 15px; height: 15px; display: block; }
   .info-tip:hover, .info-tip:focus-visible { color: var(--text-primary); }
   .info-tip:focus { outline: none; }
@@ -415,7 +495,6 @@ ${longest || notice("No problem has stayed open across several checks.", "✓")}
   .info-pop code { font: 12px var(--mono); }
   .info-tip:hover .info-pop, .info-tip:focus-within .info-pop { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
   .stat-card:has(.info-tip:hover), .stat-card:has(.info-tip:focus), .sec-head:has(.info-tip:hover), .sec-head:has(.info-tip:focus) { position: relative; z-index: 60; }
-  .old-group { font-size: 15px; font-weight: 600; color: var(--text-tertiary); margin: 28px 0 12px; }
   .hot-table { width: 100%; border-collapse: collapse; font-size: 14px; }
   .hot-table th { text-align: left; font-size: 12px; font-weight: 600; color: var(--text-tertiary); padding: 10px 14px; border-bottom: 1px solid var(--border); }
   .hot-table td { padding: 12px 14px; border-bottom: 1px solid rgba(26,61,99,0.08); vertical-align: top; }
@@ -470,7 +549,6 @@ ${overview}
 ${sectionsTab}
 ${newTab}
 ${fixedTab}
-${oldTab}
 ${hotTab}
 </main>
 <script>${script}</script>

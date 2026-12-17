@@ -3,7 +3,7 @@ import test from "node:test";
 import type { Finding, ModuleSummary, ReportSummary } from "../src/report-summary.ts";
 import { buildMessage } from "../src/send-mail.ts";
 import { renderEmail, subjectOf } from "../src/trajectory-email.ts";
-import { computeTrajectory, matchItems, sameFinding, type ChangedFiles, type Run } from "../src/trajectory.ts";
+import { applyFixCheck, applyNewCheck, checkedHealth, computeTrajectory, matchItems, sameFinding, type ChangedFiles, type Run } from "../src/trajectory.ts";
 
 const finding = (id: string, severity: Finding["severity"], files: string[], area = id): Finding => ({
   kind: "business-logic",
@@ -44,24 +44,53 @@ test("a fix in a changed file is better; a new High in a changed file is worse",
   assert.equal(better.direction, "better");
   assert.equal(better.fixed, 1);
   assert.equal(better.newProblems, 0);
-  assert.ok(better.percent! > 0);
+  assert.equal(better.result, "GAIN");
+  assert.equal(better.trendScore, 5); // High fixed: +5
 
   const broke = run("r3", "2026-11-02", [module("pay", [finding("BL-01", "High", ["a.kt"]), finding("BL-02", "Medium", ["b.kt"]), finding("BL-03", "High", ["c.kt"])])]);
   const worse = computeTrajectory(broke, [before], allChanged);
   assert.equal(worse.direction, "worse");
   assert.equal(worse.newProblems, 1);
   assert.equal(worse.bigOpen - worse.bigOpenBefore, 1);
+  assert.equal(worse.trendScore, -5); // High new: -5
 });
 
-test("changes in files nobody touched are discounted as checker noise", () => {
+test("trend score = fixed - new; a severity change of an open problem does not count", () => {
+  const before = run("r1", "2026-11-01", [module("pay", [finding("BL-01", "High", ["a.kt"], "Timeout fallback"), finding("BL-02", "High", ["b.kt"], "Session expiry"), finding("BL-03", "Low", ["c.kt"], "Copy text")])]);
+  // BL-01 fixed (+5), BL-02 High -> Low (listed, not scored), BL-03 unchanged, BL-04 new Medium (-3).
+  const after = run("r2", "2026-11-02", [module("pay", [finding("BL-02", "Low", ["b.kt"], "Session expiry"), finding("BL-03", "Low", ["c.kt"], "Copy text"), finding("BL-04", "Medium", ["d.kt"], "Retry button")])]);
+  const trajectory = computeTrajectory(after, [before], allChanged);
+  const pay = trajectory.modules[0];
+  assert.equal(pay.resolvedImpact, 5);
+  assert.equal(pay.newImpact, 3);
+  assert.equal(pay.severityChangeImpact, 4);
+  assert.equal(pay.trendScore, 2);
+  assert.equal(pay.result, "GAIN");
+  assert.equal(pay.unchanged, 1);
+  assert.deepEqual(pay.problems.severityChanged.map((row) => [row.severityBefore, row.severity, row.impact]), [["High", "Low", 4]]);
+  // Equal new and fixed impact is stable.
+  const swap = run("r3", "2026-11-02", [module("pay", [finding("BL-02", "High", ["b.kt"], "Session expiry"), finding("BL-03", "Low", ["c.kt"], "Copy text"), finding("BL-05", "High", ["d.kt"], "Retry button")])]);
+  assert.equal(computeTrajectory(swap, [before], allChanged).result, "STABLE");
+});
+
+test("a section with nothing to compare is not assessed", () => {
+  const only = run("r1", "2026-11-01", [module("pay", [finding("BL-01", "High", ["a.kt"])])]);
+  const first = computeTrajectory(only, [], allChanged);
+  assert.equal(first.modules[0].result, "NOT_ASSESSED");
+  assert.equal(first.modules[0].trendScore, null);
+  assert.equal(first.result, "NOT_ASSESSED");
+});
+
+test("changes count the same whether or not their files changed", () => {
   const before = run("r1", "2026-11-01", [module("pay", [finding("BL-01", "High", ["a.kt"])])]);
-  const after = run("r2", "2026-11-02", [module("pay", [finding("BL-09", "High", ["d.kt"], "something else")])]);
+  const after = run("r2", "2026-11-02", [module("pay", [finding("BL-09", "Medium", ["d.kt"], "something else")])]);
   const touched = computeTrajectory(after, [before], allChanged);
   const untouched = computeTrajectory(after, [before], noneChanged);
-  assert.equal(untouched.newProblems, 0);
-  assert.equal(untouched.fixed, 0);
-  assert.ok(Math.abs(untouched.percent!) < 5);
-  assert.equal(touched.newProblems, 1);
+  for (const trajectory of [touched, untouched]) {
+    assert.equal(trajectory.newProblems, 1);
+    assert.equal(trajectory.fixed, 1);
+    assert.equal(trajectory.trendScore, 2); // +5 fixed - 3 new
+  }
 });
 
 test("same commits on both platforms: no code change", () => {
@@ -102,7 +131,7 @@ test("first check, module runs and the email", () => {
   assert.ok(trajectory.wholeApp);
   assert.equal(trajectory.wholeApp!.notRechecked, 1);
   const email = renderEmail(trajectory);
-  assert.match(email.subject, /^▲ \d+\.\d% better · Caribbean app · 1 section checked · 0 new problems$/);
+  assert.match(email.subject, /^▲ \+\d+ points? better · Caribbean app · 1 section checked · 0 new problems$/);
   assert.match(email.text, /\nPay\n/);
   assert.doesNotMatch(email.text, /Sections checked|not the whole app/);
   assert.match(renderEmail(computeTrajectory(full, [], allChanged)).text, /\nWhole Project\n/);
@@ -177,4 +206,31 @@ test("reworded rows are the same problem; different endpoints and different secu
   assert.equal(sameFinding(item("security", "Client-side trust SEC-01", ["A.kt", "B.swift"]), item("security", "Client-side trust SEC-02", ["C.kt", "D.swift"])), false);
   assert.equal(sameFinding(item("security", "Sensitive data exposure SEC-01", ["A.kt", "B.swift"]), item("security", "Sensitive data exposure SEC-03", ["A.kt", "B.swift"])), true);
   assert.equal(sameFinding(item("security", "Cryptography SEC-01", ["A.kt"], { rule: "SR-CRYPTO-001" }), item("security", "Cryptography SEC-04", ["A.kt"], { rule: "SR-NET-002" })), false);
+});
+
+test("code checks: only fixes the new code shows count, only problems the earlier code lacked are new, health counts what the audits missed", () => {
+  const before = run("r1", "2026-11-01", [module("pay", [finding("BL-01", "High", ["a.kt"], "Timeout fallback"), finding("BL-02", "Medium", ["b.kt"], "Session expiry")])]);
+  // Both dropped from the report; two new rows reported.
+  const after = run("r2", "2026-11-02", [module("pay", [finding("BL-01", "High", ["c.kt"], "Card brand mapping"), finding("BL-02", "Low", ["d.kt"], "Toast copy")])]);
+  const t = computeTrajectory(after, [before], allChanged);
+  assert.equal(t.trendScore, 5 + 3 - 5 - 1);
+  applyFixCheck(t, new Map([
+    ["Pay BL-01", { verdict: "fixed" as const, reason: "gone" }],
+    ["Pay BL-02", { verdict: "code_unchanged" as const, reason: "same code" }],
+  ]));
+  applyNewCheck(t, new Map([
+    ["Pay BL-01|Card brand mapping", { verdict: "existed" as const, reason: "already there" }],
+    ["Pay BL-02|Toast copy", { verdict: "cant_tell" as const, reason: "unclear" }],
+  ]));
+  const m = t.modules[0];
+  assert.deepEqual([m.problems.fixed.map((r) => r.id), m.problems.notFixed?.map((r) => r.id)], [["BL-01"], ["BL-02"]]);
+  assert.deepEqual([m.problems.added.map((r) => r.id), m.problems.existedBefore?.map((r) => r.id)], [["BL-02"], ["BL-01"]]);
+  assert.equal(m.newProblems, 1);
+  assert.equal(t.trendScore, 5 - 1); // fixed High − new Low ("can't tell" stays new)
+  assert.equal(t.result, "GAIN");
+  checkedHealth(t);
+  // 7 Nov audit: 100 − 10 − 4 = 86, missed the existing High (10) → 76. Now: 100 − 10 − 1 = 89, missed the unfixed Medium (4) → 85.
+  assert.deepEqual([m.checkedScoreBefore, m.checkedScoreAfter], [76, 85]);
+  assert.deepEqual([t.checkedHealthBefore, t.checkedHealthAfter], [76, 85]);
+  assert.deepEqual(m.history.map((point) => point.score), [76, 85]);
 });
