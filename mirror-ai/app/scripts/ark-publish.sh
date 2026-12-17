@@ -94,15 +94,20 @@ export GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL:-mirror-ai@noreply.local}" GIT_COMMI
 # The trend against earlier checks of this app (reports/<app>/* on the branch): trajectory.json +
 # trend-report.html in the run folder, copied to the artifacts for the notify stage. Never fails the publish.
 trend_report() {
-  # The trend checks each "new" problem by its logic with Claude (src/logic-judge.ts): make sure
-  # the claude CLI is there (as ark-audit.sh does), and keep it inside the publish time limit.
-  if [ -z "${ANTHROPIC_API_KEY:-}" ] && ! command -v claude >/dev/null 2>&1; then
+  # The trend asks Claude: the logic check of each "new" problem (src/logic-judge.ts) and the code
+  # checks (src/code-check.ts: pair check, then fixes confirmed in the new code and new problems
+  # confirmed absent from the earlier code, reading the app repos). The code checks need the claude
+  # CLI even when ANTHROPIC_API_KEY is set: make sure it is there (as ark-audit.sh does), and keep
+  # both inside the publish time limit.
+  if ! command -v claude >/dev/null 2>&1; then
     if [ ! -x "$APP/.tools/claude/node_modules/.bin/claude" ]; then
-      npm install --silent --no-audit --no-fund --prefix "$APP/.tools/claude" @anthropic-ai/claude-code >&2 || echo "ark-publish: claude CLI not installed; the trend skips its logic check" >&2
+      npm install --silent --no-audit --no-fund --prefix "$APP/.tools/claude" @anthropic-ai/claude-code >&2 || echo "ark-publish: claude CLI not installed; the trend skips its logic and code checks" >&2
     fi
     export PATH="$APP/.tools/claude/node_modules/.bin:$PATH"
   fi
   export MIRROR_AI_JUDGE_BUDGET_MS="${MIRROR_AI_JUDGE_BUDGET_MS:-360000}"
+  export MIRROR_AI_CODE_CHECK_BUDGET_MS="${MIRROR_AI_CODE_CHECK_BUDGET_MS:-480000}"
+  export MIRROR_AI_CODE_CHECK_CONCURRENCY="${MIRROR_AI_CODE_CHECK_CONCURRENCY:-6}"
   local dest="$1" ws="${MIRROR_AI_WORKSPACE:-${ARK_WORKSPACE:-${ARK_WORKSPACE_NAME:-}}}"
   if [ -z "$ws" ] && [ -n "${WORKSPACE_ROOT:-}" ]; then
     ws="$(basename "$(dirname "$WORKSPACE_ROOT")")"

@@ -39,7 +39,12 @@ export interface RunMetaLite {
   reportUrl?: string;
   jiraKey?: string;
   jiraUrl?: string;
+  /** Set on a sprint-difference audit, which only looks at the code changed between two branches. */
+  diff?: unknown;
 }
+
+/** A sprint-difference audit (only changed code) or a whole audit: the two are never compared with each other. */
+export const isDiffRun = (run: Run): boolean => !!run.meta.diff || /-DIFF-/.test(run.folder);
 
 export interface Run {
   folder: string;
@@ -686,6 +691,8 @@ export function computeTrajectory(current: Run, history: Run[], changedFiles: Ch
     .filter((run) => run.meta.date < current.meta.date)
     // Only the same product: a Curaçao report filed under the Caribbean app is never a Caribbean baseline.
     .filter((run) => { const mine = productOf(current.meta); const theirs = productOf(run.meta); return !mine || !theirs || mine === theirs; })
+    // A sprint-difference audit only covers changed code, so it is never the baseline of a whole audit (or the reverse).
+    .filter((run) => isDiffRun(run) === isDiffRun(current))
     .sort((a, b) => a.meta.date.localeCompare(b.meta.date));
   const modules = current.summary.modules.map((module) => moduleTrend(module, current.meta, earlier, changedFiles, overrides.get(module.key)));
   // Every compared section counts in the headline score (totals in retotal), Miscellaneous and App-wide Security too.
@@ -905,15 +912,17 @@ export function checkedHealth(trajectory: Trajectory): Trajectory {
 
 /**
  * Keeps in "fixed" only the problems the new code shows fixed; the rest move to notFixed
- * (old, not scored) with the verdict. Verdicts are keyed "<section label> <row id>"; a row
- * without one was not checked and counts as "can't tell".
+ * (old, not scored) with the verdict. Verdicts are keyed "<section label> <row id>|<area>" (or
+ * "<section label> <row id>"); a row without one was not checked and counts as "can't tell".
+ * Sections outside `onlyModules`, when given, are left as they are.
  */
-export function applyFixCheck(trajectory: Trajectory, verdicts: Map<string, FixCheck>, note = ""): Trajectory {
+export function applyFixCheck(trajectory: Trajectory, verdicts: Map<string, FixCheck>, note = "", onlyModules?: Set<string>): Trajectory {
   const counts = { checked: 0, fixed: 0, stillThere: 0, cantTell: 0, codeUnchanged: 0 };
   for (const module of trajectory.modules) {
+    if (onlyModules && !onlyModules.has(module.key)) continue;
     const kept: ProblemRow[] = [];
     for (const row of module.problems.fixed) {
-      const check = verdicts.get(`${module.label} ${row.id}`) ?? { verdict: "cant_tell" as const, reason: "Not checked against the new code." };
+      const check = verdicts.get(`${module.label} ${row.id}|${row.area}`) ?? verdicts.get(`${module.label} ${row.id}`) ?? { verdict: "cant_tell" as const, reason: "Not checked against the new code." };
       counts.checked++;
       if (check.verdict === "fixed") {
         counts.fixed++;
@@ -1138,8 +1147,32 @@ export async function main(argv: string[]): Promise<number> {
     return 1;
   }
   const history = readHistory(historyDir);
-  const changed = gitChangedFiles({ android: arg("--android-repo"), ios: arg("--ios-repo") });
-  const trajectory = computeTrajectory(current, history, changed, totalSectionsFrom(arg("--modules-index"), history), arg("--workspace") ?? null);
+  const repos = { android: arg("--android-repo") || undefined, ios: arg("--ios-repo") || undefined };
+  const changed = gitChangedFiles(repos);
+  const total = totalSectionsFrom(arg("--modules-index"), history);
+  let trajectory = computeTrajectory(current, history, changed, total, arg("--workspace") ?? null);
+  // Code checks (src/code-check.ts): pair again by reading both reports, then confirm fixes and new problems in the code.
+  const codeChecks = !/^(off|0|false|no)$/i.test(process.env.MIRROR_AI_TREND_CODE_CHECK ?? "") && !trajectory.firstCheck && existsSync(path.join(currentDir, "parity-report.md"));
+  const { codeCheck, pairDecisions } = await import("./code-check.ts");
+  const trendFns = { applyFixCheck, applyNewCheck, checkedHealth, itemsOf };
+  const inputs = {
+    current,
+    currentMarkdown: codeChecks ? readFileSync(path.join(currentDir, "parity-report.md"), "utf8") : "",
+    baselines: new Map(
+      [...new Set(trajectory.modules.map((module) => module.baselineFolder).filter((folder): folder is string => !!folder))]
+        .map((folder) => ({ folder, run: history.find((run) => run.folder === folder), file: path.join(historyDir, folder, "parity-report.md") }))
+        .filter((item) => item.run && existsSync(item.file))
+        .map((item) => [item.folder, { run: item.run!, markdown: readFileSync(item.file, "utf8") }] as const),
+    ),
+  };
+  if (codeChecks) {
+    try {
+      const overrides = await pairDecisions(trendFns, trajectory, inputs);
+      if (overrides.size) trajectory = computeTrajectory(current, history, changed, total, arg("--workspace") ?? null, overrides);
+    } catch (error) {
+      console.error(`trajectory: pair check skipped (${String((error as Error)?.message ?? error).slice(0, 160)})`);
+    }
+  }
   // Logic check of every "new" problem against the latest earlier reports of the same product.
   if (!/^(off|0|false|no)$/i.test(process.env.MIRROR_AI_TREND_LOGIC ?? "")) {
     const currentMd = path.join(currentDir, "parity-report.md");
@@ -1151,6 +1184,7 @@ export async function main(argv: string[]): Promise<number> {
           .filter((item): item is { dir: string; run: Run } => !!item.run)
           .filter(({ run }) => run.meta.date < current.meta.date && run.folder !== current.folder && !(current.meta.sessionId && run.meta.sessionId === current.meta.sessionId))
           .filter(({ run }) => { const theirs = productOf(run.meta); return !mine || !theirs || mine === theirs; })
+          .filter(({ run }) => isDiffRun(run) === isDiffRun(current))
           .filter(({ dir }) => existsSync(path.join(dir, "parity-report.md")))
           .sort((a, b) => b.run.meta.date.localeCompare(a.run.meta.date))
           .slice(0, Number(process.env.MIRROR_AI_JUDGE_REPORTS || 6))
@@ -1160,6 +1194,13 @@ export async function main(argv: string[]): Promise<number> {
     else trajectory.logicCheck = { status: "skipped", judged: 0, of: trajectory.newProblems, note: "parity-report.md not found beside summary.json" };
     console.error(`trajectory: logic check ${trajectory.logicCheck?.status}: ${trajectory.logicCheck?.note}`);
   }
+  if (codeChecks && (repos.android || repos.ios)) {
+    try {
+      await codeCheck(trendFns, trajectory, inputs, repos, changed);
+    } catch (error) {
+      console.error(`trajectory: code check skipped (${String((error as Error)?.message ?? error).slice(0, 160)})`);
+    }
+  } else if (codeChecks) console.error("trajectory: code check skipped (no --android-repo / --ios-repo)");
   const json = JSON.stringify(trajectory, null, 2) + "\n";
   const out = arg("--out");
   if (out) writeFileSync(out, json);
