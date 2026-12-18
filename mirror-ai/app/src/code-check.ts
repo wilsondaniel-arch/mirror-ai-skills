@@ -379,16 +379,25 @@ export async function codeCheck(fns: TrendFns, trajectory: Trajectory, inputs: C
         return;
       }
       try {
-        const keys = new Set(questions.map((question) => question.key));
-        const { results } = await inBatches(
-          chunk(questions, 8),
-          async (batch) => ((await o.agent({ system, user: questionText(batch, intro), schema: verdictSchema(verdicts), codeDir: code.dir })) as { results?: { key: string; verdict: string; reason: string; evidence: string }[] })?.results ?? [],
-          o,
-          what,
-        );
-        for (const answer of results) {
-          const key = answer.key.trim().replace(/^\[|\]$/g, "");
-          if (keys.has(key)) into.set(key, { verdict: answer.verdict, reason: answer.reason, evidence: answer.evidence } as FixCheck & NewCheck);
+        const askBatch = async (batch: Question[]) => {
+          const answers = ((await o.agent({ system, user: questionText(batch, intro), schema: verdictSchema(verdicts), codeDir: code.dir })) as { results?: { key: string; verdict: string; reason: string; evidence: string }[] })?.results ?? [];
+          // Match each answer to its question: the exact key, else the one question of the batch with that section and id.
+          return answers.flatMap((answer) => {
+            const key = answer.key.trim().replace(/^\[|\]$/g, "").trim();
+            const exact = batch.find((question) => question.key === key);
+            const byId = batch.filter((question) => question.key.split("|")[0] === key.split("|")[0].trim());
+            const question = exact ?? (byId.length === 1 ? byId[0] : undefined);
+            return question ? [{ key: question.key, check: { verdict: answer.verdict, reason: answer.reason, evidence: answer.evidence } as FixCheck & NewCheck }] : [];
+          });
+        };
+        const { results } = await inBatches(chunk(questions, 8), askBatch, o, what);
+        for (const { key, check } of results) into.set(key, check);
+        // Ask once more about any question left without an answer.
+        const left = questions.filter((question) => !into.has(question.key));
+        if (left.length) {
+          o.log(`code check: asking again about ${left.length} ${what} left without an answer`);
+          const again = await inBatches(chunk(left, 4), askBatch, o, what);
+          for (const { key, check } of again.results) into.set(key, check);
         }
       } finally {
         code.close();

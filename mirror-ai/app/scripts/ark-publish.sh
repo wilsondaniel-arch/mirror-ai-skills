@@ -157,7 +157,14 @@ publish_once() {
   fi
   mkdir -p "$DEST" reports/caribbean reports/panama reports/lcpr
   for f in parity-report.md parity-report.ui.md parity-report.html parity-report.pdf summary.json security-rules.source.txt proposed-security-rules.md; do
-    [ -f "$ART/$f" ] && cp "$ART/$f" "$DEST/$f"
+    [ -f "$ART/$f" ] || continue
+    # Bitbucket refuses a push with any file of 100 MB or more (a whole-project PDF can be that big).
+    if [ "$(wc -c < "$ART/$f" | tr -d ' ')" -ge 99614720 ]; then
+      echo "ark-publish: $f is $(( $(wc -c < "$ART/$f") / 1048576 )) MB, over Bitbucket's 100 MB limit; published without it" >&2
+      rm -f "$DEST/$f"
+      continue
+    fi
+    cp "$ART/$f" "$DEST/$f"
   done
   cp "$RUN_JSON" "$DEST/run.json"
   # A retry (push rejected) reuses the trend from the first attempt.
