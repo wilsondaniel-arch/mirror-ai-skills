@@ -47,7 +47,7 @@ export function verifyModel(): string {
 }
 
 /** Bump when only the verify step changes; scans stay reusable. */
-const VERIFY_VERSION = "v4";
+const VERIFY_VERSION = "v5";
 
 export function budgetModelLabel(): string {
   return `${scanModel()}+${verifyModel()}@${PROMPT_VERSION}.${VERIFY_VERSION}`;
@@ -1680,6 +1680,23 @@ function parseRef(ref: string): Ref | null {
   return { file: match[1].replace(/^(Android|iOS):/, ""), start, end: Math.max(start, Number(match[3] ?? start)) };
 }
 
+/** Removed code is checked in one request for the whole app, so it gets more evidence than a module. */
+const REMOVED_EVIDENCE = 2;
+
+/** Indexes of the diff lines around a citation; old and new line numbers both count. The nearest line when none matches. */
+export function removedWindow(lines: string[], start: number, end: number, context: number): number[] {
+  const numbers = lines.map((line) => Number(/^[>~-]?(\d+)\|/.exec(line)?.[1] ?? NaN));
+  let hits = numbers.flatMap((number, at) => (number >= start && number <= end ? [at] : []));
+  if (hits.length === 0) {
+    const distance = (at: number) => (Number.isNaN(numbers[at]) ? Infinity : Math.abs(numbers[at] - start));
+    const nearest = numbers.reduce((best, _, at) => (distance(at) < distance(best) ? at : best), 0);
+    hits = Number.isFinite(distance(nearest)) ? [nearest] : [];
+  }
+  const out = new Set<number>();
+  for (const hit of hits) for (let at = Math.max(0, hit - context); at <= Math.min(lines.length - 1, hit + context); at++) out.add(at);
+  return [...out].sort((left, right) => left - right);
+}
+
 function verifyUserMessage(request: AuditRequest, item: ModulePlan, candidates: Candidate[]): string {
   const scope = diffScope(request.androidPath, request.iosPath);
   // The module's own files too: the App-wide Security section reads config
@@ -1696,36 +1713,26 @@ function verifyUserMessage(request: AuditRequest, item: ModulePlan, candidates: 
   const lines = new Map<string, string[]>();
   const notAttached = new Set<number>();
 
-  // Removed code is not on disk any more: its evidence is the diff the scanner read.
-  const removedDiffs: string[] = [];
-  const cited = new Map<RankedFile, boolean>();
+  // Removed code is not on disk any more: its evidence is the diff the scanner read, around each citation.
+  const removedParts = new Map<RankedFile, { side: "android" | "ios"; lines: string[]; keep: Set<number> }>();
   const removedDiff = (side: "android" | "ios", ref: Ref): boolean => {
     const file = item[side].files.find((entry) => entry.source.relativePath === ref.file || entry.source.relativePath.endsWith(`/${ref.file}`));
     if (!file) {
       missing.add(`${side === "android" ? "Android" : "iOS"}:${ref.file}`);
       return false;
     }
-    const known = cited.get(file);
-    if (known !== undefined) return known;
-    const fits = used + file.body.length <= charBudget;
-    if (!fits) {
-      // A very large diff: only the lines around the citation.
-      const near = file.body.split("\n").filter((line) => {
-        const at = Number(/^[>~-]?(\d+)\|/.exec(line)?.[1] ?? 0);
-        return at >= ref.start - 30 && at <= ref.end + 30;
-      });
-      const text = near.join("\n");
-      if (near.length === 0 || used + text.length > charBudget) return false;
-      used += text.length;
-      removedDiffs.push(`## ${side === "android" ? "Android" : "iOS"}: ${file.source.relativePath} (lines around ${ref.start})`, "```", text, "```", "");
-      return true;
+    const part = removedParts.get(file) ?? { side, lines: file.body.split("\n"), keep: new Set<number>() };
+    // A smaller window when little room is left, so one large diff cannot leave a later finding without evidence.
+    for (const context of [25, 8]) {
+      const fresh = removedWindow(part.lines, ref.start, ref.end, context).filter((at) => !part.keep.has(at));
+      const size = fresh.reduce((sum, at) => sum + part.lines[at].length + 1, 0);
+      if (used + size > charBudget * REMOVED_EVIDENCE) continue;
+      used += size;
+      fresh.forEach((at) => part.keep.add(at));
+      removedParts.set(file, part);
+      return part.keep.size > 0;
     }
-    cited.set(file, fits);
-    if (fits) {
-      used += file.body.length;
-      removedDiffs.push(`## ${side === "android" ? "Android" : "iOS"}: ${file.source.relativePath}`, "```", file.body, "```", "");
-    }
-    return fits;
+    return false;
   };
 
   candidates.forEach((candidate, index) => {
@@ -1782,7 +1789,17 @@ function verifyUserMessage(request: AuditRequest, item: ModulePlan, candidates: 
     "# Source at the cited locations (original line numbers)",
     "",
   ];
-  out.push(...removedDiffs);
+  for (const [file, part] of removedParts) {
+    const shown: string[] = [];
+    let last = -1;
+    for (const at of [...part.keep].sort((left, right) => left - right)) {
+      if (at > last + 1) shown.push("[… part of the diff not shown …]");
+      shown.push(part.lines[at]);
+      last = at;
+    }
+    if (last < part.lines.length - 1) shown.push("[… part of the diff not shown …]");
+    out.push(`## ${part.side === "android" ? "Android" : "iOS"}: ${file.source.relativePath}`, "```", ...shown, "```", "");
+  }
   for (const side of ["android", "ios"] as const) {
     for (const [file, ranges] of windows[side]) {
       const fileLines = lines.get(`${side}:${file}`)!;

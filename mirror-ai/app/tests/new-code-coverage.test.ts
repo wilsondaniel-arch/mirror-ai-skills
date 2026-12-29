@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { appendPass } from "../src/append-report.ts";
 import { differentCode, cutShortIn } from "../src/audit-cli.ts";
-import { buildChunks, splitIntoParts } from "../src/budget-audit.ts";
+import { buildChunks, removedWindow, splitIntoParts } from "../src/budget-audit.ts";
 import { repoDiff, type DiffScope } from "../src/diff-scope.ts";
 import { addShown, emptyShown, measureCoverage, unreadNewCode, withCoverage } from "../src/new-code-coverage.ts";
 import { parseRemoved, removedCodeDef, removedScope } from "../src/removed-code.ts";
@@ -163,4 +163,12 @@ test("a second pass is refused for other code, and reads the cut count of the fi
   assert.equal(cutShortIn(REPORT, "Shop"), 1);
   assert.equal(cutShortIn(REPORT, "Bills"), null);
   assert.match(differentCode(undefined, {} as DiffScope), /missing/);
+});
+
+test("evidence for removed code is the part of the diff around the citation, by old or new number", () => {
+  const lines = Array.from({ length: 200 }, (_, i) => (i === 100 ? "-900| check()" : `${i + 1}| code ${i}`));
+  assert.deepEqual(removedWindow(lines, 900, 900, 2), [98, 99, 100, 101, 102]);
+  assert.deepEqual(removedWindow(lines, 10, 11, 1), [8, 9, 10, 11]);
+  assert.deepEqual(removedWindow(lines, 5000, 5000, 1), [99, 100, 101]);
+  assert.deepEqual(removedWindow(["[… next change …]"], 5, 5, 3), []);
 });
