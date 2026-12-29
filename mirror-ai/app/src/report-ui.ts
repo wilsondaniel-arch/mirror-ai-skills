@@ -484,6 +484,15 @@ function proseHtml(blocks: Block[]): string {
   return `<div class="md-prose">${markdownToHtml(md).replace(/class="table-wrap"/g, 'class="api-table-wrap"')}</div>`;
 }
 
+/** The new-code coverage section, folded below the overview: what was read, and which changed files were not. */
+function coverageCard(preamble: Block[]): string {
+  const at = preamble.findIndex((block) => block.kind === "heading" && /^new code coverage$/i.test(block.text));
+  if (at < 0) return "";
+  const blocks = preamble.slice(at + 1);
+  const complete = blocks.some((block) => block.kind === "text" && block.text.startsWith("**Complete.**"));
+  return `<details class="nc-coverage" style="margin:24px 0"${complete ? "" : " open"}><summary style="cursor:pointer;font-weight:600;padding:12px 0">New code coverage: ${complete ? "complete" : "incomplete"}</summary>${proseHtml(blocks)}</details>`;
+}
+
 function textNotices(blocks: Block[]): string {
   const rest: Block[] = [];
   let out = "";
@@ -1111,8 +1120,8 @@ ${extraCss}
 ${navs.join("\n")}
 </nav>
 <main class="main" id="main-content" tabindex="-1">
-${preamble.length ? "" : ""}
 ${overview}
+${coverageCard(preamble)}
 ${sections.join("\n")}
 <section id="sec-empty" class="section"><div class="empty-state"><h2 id="empty-title">No audit yet</h2><p>This module has no Business Logic, UI Differences, Hard-coded Strings or API Contract section in the report.</p></div></section>
 </main>

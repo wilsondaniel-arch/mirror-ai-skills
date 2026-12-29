@@ -30,7 +30,8 @@ import { readSources, type RepoSource } from "./scan.ts";
 import type { AuditPass, AuditRequest } from "./audit.ts";
 import type { ModuleRow } from "./enums.ts";
 import type { ModuleDef } from "./types.ts";
-import { changeIsAbout, diffScope, dropUnchangedRows, focusOnChanges, inRanges, markChanged, rangesFor, referenceCap, touchesNewCode, type DiffScope, type Ranges } from "./diff-scope.ts";
+import { isRemovedDef, removedBriefLines, removedFiles, removedScope } from "./removed-code.ts";
+import { DECLARATION, changeIsAbout, diffScope, dropUnchangedRows, focusOnChanges, inRanges, markChanged, rangesFor, referenceCap, touchesNewCode, type DiffScope, type Ranges } from "./diff-scope.ts";
 
 // ------------------------------------------------------------------ settings
 
@@ -63,8 +64,8 @@ function scanChunks(): number {
   return Number.isInteger(value) && value > 0 ? value : 4;
 }
 
-/** New-code audit: chunk ceiling per section, high enough that every changed file is read. */
-const NEW_CODE_MAX_CHUNKS = 40;
+/** Chunk ceiling per section of the first new-code audits, which cut large files short; only used to work out what they read. */
+const FIRST_NEW_CODE_CHUNKS = 40;
 
 /** Share of the remaining budget the scan stage may use; the rest is kept for verify. */
 const SCAN_SHARE = 0.35;
@@ -298,6 +299,10 @@ interface RankedFile {
   changed?: boolean;
   /** New-code audit: unchanged code of the module, shown only to compare with. */
   reference?: boolean;
+  /** New-code audit: a large changed file is read in several parts, never cut. */
+  part?: { index: number; count: number };
+  /** The body is a diff of removed code (the Removed code section). */
+  removed?: boolean;
 }
 
 interface Side {
@@ -529,13 +534,52 @@ interface Chunk {
   text: string;
 }
 
+/** Lines repeated at the start of the next part, so code around a join keeps its context. */
+const PART_OVERLAP = 6;
+const CUT_LINE = " …[line cut]";
+const unnumbered = (line: string) => line.replace(/^[>~-]?\d+\|/, "");
+
+/** A changed file as parts of at most `max` characters, broken before a declaration where one is near. Nothing is left out. */
+export function splitIntoParts(body: string, max: number): string[] {
+  if (body.length <= max) return [body];
+  // One line longer than a whole part (generated code) is cut; coverage counts it as not read.
+  const lines = body.split("\n").map((line) => (line.length > max ? `${line.slice(0, max - CUT_LINE.length)}${CUT_LINE}` : line));
+  const parts: string[] = [];
+  let start = 0;
+  while (start < lines.length) {
+    let end = start;
+    let size = 0;
+    while (end < lines.length && (end === start || size + lines[end].length + 1 <= max)) size += lines[end++].length + 1;
+    if (end < lines.length) {
+      const earliest = start + Math.ceil((end - start) * 0.6);
+      for (let at = end; at > earliest; at--) {
+        if (DECLARATION.test(unnumbered(lines[at])) || lines[at].startsWith("[…")) {
+          end = at;
+          break;
+        }
+      }
+    }
+    parts.push(lines.slice(start, end).join("\n"));
+    if (end >= lines.length) break;
+    start = end - start > PART_OVERLAP * 2 ? end - PART_OVERLAP : end;
+  }
+  return parts;
+}
+
 /**
  * Splits both sides into up to `count` chunks of at most `charBudget`
  * characters each, half Android and half iOS, so every chunk can compare the
  * two platforms. A side with less to show gives its share to the other.
  */
-export function buildChunks(android: Side, ios: Side, count: number, charBudget: number): { chunks: Chunk[]; uninspected: { android: string[]; ios: string[] } } {
-  const queues = { android: [...android.files], ios: [...ios.files] };
+export function buildChunks(android: Side, ios: Side, count: number, charBudget: number, options: { wholeChanged?: boolean } = {}): { chunks: Chunk[]; uninspected: { android: string[]; ios: string[] } } {
+  const limit = Math.floor(charBudget * MAX_FILE_SHARE);
+  // A changed file is never cut in a new-code audit: a large one goes out in parts.
+  const inParts = (file: RankedFile): RankedFile[] => {
+    if (!options.wholeChanged || !file.changed) return [file];
+    const parts = splitIntoParts(file.body, limit - file.source.relativePath.length - 16);
+    return parts.length === 1 ? [file] : parts.map((body, index) => ({ ...file, body, part: { index: index + 1, count: parts.length } }));
+  };
+  const queues = { android: android.files.flatMap(inParts), ios: ios.files.flatMap(inParts) };
   const chunks: Chunk[] = [];
   for (let index = 0; index < count; index++) {
     if (queues.android.length === 0 && queues.ios.length === 0) break;
@@ -547,7 +591,6 @@ export function buildChunks(android: Side, ios: Side, count: number, charBudget:
         const file = queue[0];
         const header = file.source.relativePath.length + 16;
         const room = cap - used[side];
-        const limit = Math.floor(charBudget * MAX_FILE_SHARE);
         let body = file.body;
         let cutAtLine: number | undefined;
         if (body.length + header > limit) {
@@ -557,7 +600,7 @@ export function buildChunks(android: Side, ios: Side, count: number, charBudget:
           cutAtLine = Number(/^>?(\d+)\|/m.exec(body.split("\n").at(-1) ?? "")?.[1]) || undefined;
         }
         if (body.length + header > room) {
-          if (used[side] === 0 && room > header + 2000) {
+          if (used[side] === 0 && room > header + 2000 && !(options.wholeChanged && file.changed)) {
             const cut = body.lastIndexOf("\n", room - header);
             body = body.slice(0, Math.max(0, cut));
             cutAtLine = Number(/^>?(\d+)\|/m.exec(body.split("\n").at(-1) ?? "")?.[1]) || undefined;
@@ -583,8 +626,8 @@ export function buildChunks(android: Side, ios: Side, count: number, charBudget:
   return {
     chunks,
     uninspected: {
-      android: queues.android.map((file) => file.source.relativePath),
-      ios: queues.ios.map((file) => file.source.relativePath),
+      android: [...new Set(queues.android.map((file) => file.source.relativePath))],
+      ios: [...new Set(queues.ios.map((file) => file.source.relativePath))],
     },
   };
 }
@@ -595,8 +638,9 @@ function renderChunk(chunk: Chunk): string {
     lines.push(`# ${platform} source (${files.length} file(s); format is "<original line>|<code>", blank/import/comment lines omitted)`);
     if (files.length === 0) lines.push("(no matching files on this platform in this chunk)");
     for (const file of files) {
-      const role = file.changed ? " (NEW CODE: lines starting with \">\" were added or changed)" : file.reference ? " (REFERENCE: unchanged code, only to compare with)" : "";
-      lines.push(`## ${platform}:${file.source.relativePath}${role}${file.excerpted ? " (excerpts around this module's mentions)" : ""}`);
+      const role = file.removed ? " (REMOVED CODE, as a diff: \"-\" removed, \"~\" moved elsewhere, \">\" added)" : file.changed ? " (NEW CODE: lines starting with \">\" were added or changed)" : file.reference ? " (REFERENCE: unchanged code, only to compare with)" : "";
+      const part = file.part ? ` (part ${file.part.index} of ${file.part.count} of this file; the other parts are read separately, so do not report their code as missing)` : "";
+      lines.push(`## ${platform}:${file.source.relativePath}${role}${part}${file.excerpted ? " (excerpts around this module's mentions)" : ""}`);
       lines.push(file.body);
       if (file.cutAtLine) lines.push(`[file continues after line ${file.cutAtLine}: lines ${file.cutAtLine + 1}-${file.lines} were NOT shown — treat as uninspected]`);
     }
@@ -771,7 +815,7 @@ export function hardcodedCopyEnabled(): boolean {
 }
 
 function appendCopyTable(sections: Record<string, string>, specs: PassSpec[], item: ModulePlan): Record<string, string> {
-  if (!hardcodedCopyEnabled()) return sections;
+  if (!hardcodedCopyEnabled() || isRemovedDef(item.def)) return sections;
   const ui = uiPassId(specs);
   if (ui && sections[ui] !== undefined) sections[ui] = `${sections[ui]}\n\n${copyTable(item)}`;
   return sections;
@@ -779,6 +823,7 @@ function appendCopyTable(sections: Record<string, string>, specs: PassSpec[], it
 
 function moduleBrief(request: AuditRequest, def: ModuleDef, row: ModuleRow | null): string {
   if (isSecurityDef(def)) return securityBrief(request, def);
+  if (isRemovedDef(def)) return removedBriefLines().join("\n");
   if (def.files) return miscBrief(request, def);
   const lines = [`Module: **${def.label}** (enum constant \`${def.id.toUpperCase()}\`).`];
   for (const [platform, root] of [["Android", request.androidPath], ["iOS", request.iosPath]] as const) {
@@ -1241,11 +1286,63 @@ export async function estimateBudgetAudit(request: AuditRequest, defs: ModuleDef
   return estimate;
 }
 
+/** The new lines each module's scan requests hold, and the removed ones; spends nothing. */
+export interface PlannedLines {
+  android: Map<string, Set<number>>;
+  ios: Map<string, Set<number>>;
+  /** Files cut short, changed or reference. */
+  cut: number;
+}
+
+/**
+ * What a new-code audit of these modules reads, taken from the text of its scan
+ * requests. `firstVersion` plans as the first new-code audits did (large files cut
+ * short), to find what such a report left unread.
+ */
+export async function plannedLines(request: AuditRequest, defs: ModuleDef[], specs: PassSpec[], firstVersion = false): Promise<Map<string, PlannedLines>> {
+  const out = new Map<string, PlannedLines>();
+  await auditOnce(request, defs, specs, undefined, {
+    firstVersion,
+    onPlan: (plans) => {
+      for (const plan of plans) {
+        const lines: PlannedLines = { android: new Map(), ios: new Map(), cut: coverageCounts(plan).cut };
+        const mark = isRemovedDef(plan.def) ? /^[-~](\d+)\|/ : /^>(\d+)\|/;
+        for (const chunk of plan.chunks) {
+          for (const side of ["android", "ios"] as const) {
+            for (const file of chunk[side]) {
+              if (!file.changed) continue;
+              const seen = lines[side].get(file.source.relativePath) ?? new Set<number>();
+              for (const line of file.body.split("\n")) {
+                const match = mark.exec(line);
+                if (match && !line.endsWith(CUT_LINE)) seen.add(Number(match[1]));
+              }
+              lines[side].set(file.source.relativePath, seen);
+            }
+          }
+        }
+        out.set(plan.def.id, lines);
+      }
+    },
+  });
+  return out;
+}
+
+/** The Removed code section's side: each file's diff around what was removed. */
+function removedSide(platform: Side["platform"], root: string, repo: DiffScope["android"]): Side {
+  const sources = new Map(readSources(root).map((source) => [source.relativePath, source]));
+  const files = removedFiles(root, repo).map((file): RankedFile => {
+    const source = sources.get(file.relativePath) ?? { relativePath: file.relativePath, text: "", lower: "" };
+    return { source, body: file.body, lines: file.removed.length, changed: true, removed: true };
+  });
+  return { platform, root, files, matched: files.length };
+}
+
 async function auditOnce(
   request: AuditRequest,
   defs: ModuleDef[],
   specs: PassSpec[],
   onEstimate?: (estimate: BudgetEstimate) => void,
+  planning: { firstVersion?: boolean; onPlan?: (plans: ModulePlan[]) => void } = {},
 ): Promise<Map<string, ModuleOutcome>> {
   if (request.mode === "repository") {
     throw new Error("The budget runner audits module by module. Tick every module instead of using full-repository mode.");
@@ -1254,6 +1351,8 @@ async function auditOnce(
   const outcomes = new Map<string, ModuleOutcome>();
   const securityNote = specs.some(({ pass }) => pass.id === SECURITY_SKILL) ? SECURITY_SCAN_NOTE : "";
   const scope = diffScope(request.androidPath, request.iosPath);
+  // What a finding of this section must touch: new lines, or for Removed code the regions something was removed from.
+  const scopeOf = (def: ModuleDef) => (scope && isRemovedDef(def) ? removedScope(request.androidPath, request.iosPath, scope) : scope);
   const scanSystem = `${SCAN_RULES}${securityNote}${scope ? DIFF_SCAN_NOTE : ""}\n\n${specsBlock(specs)}`;
   const headings = specs.map(({ pass }) => `   - ${pass.firstHeading}`).join("\n");
   const verifySystem = `${VERIFY_RULES.replace("{HEADINGS}", headings)}${scope ? DIFF_VERIFY_NOTE : ""}\n\n${specsBlock(specs)}`;
@@ -1262,12 +1361,16 @@ async function auditOnce(
   const ranked = defs.map((def) => ({
     def,
     row: request.rows.find((item) => item.key === def.id) ?? null,
-    android: rankSide("Android", request.androidPath, def.keywords, def.files?.android, def.ordered),
-    ios: rankSide("iOS", request.iosPath, def.keywords, def.files?.ios, def.ordered),
+    ...(scope && isRemovedDef(def)
+      ? { android: removedSide("Android", request.androidPath, scope.android), ios: removedSide("iOS", request.iosPath, scope.ios) }
+      : {
+          android: rankSide("Android", request.androidPath, def.keywords, def.files?.android, def.ordered),
+          ios: rankSide("iOS", request.iosPath, def.keywords, def.files?.ios, def.ordered),
+        }),
   }));
   // New-code audit: each module keeps its changed files (plus the other platform's code as reference);
   // a module with no new code is reported as such and never scanned.
-  const sides = scope ? ranked.map((side) => ({ ...side, ...newCodeSides(side.def, side.android, side.ios, scope) })) : ranked;
+  const sides = scope ? ranked.map((side) => (isRemovedDef(side.def) ? side : { ...side, ...newCodeSides(side.def, side.android, side.ios, scope) })) : ranked;
   if (scope) {
     for (const side of sides) {
       if (side.android.files.some((file) => file.changed) || side.ios.files.some((file) => file.changed)) continue;
@@ -1292,7 +1395,9 @@ async function auditOnce(
   const plan = () => {
     plans = sides.map((side) => {
       // A new-code audit reads every changed file (and its reference code): as many chunks as that takes.
-      const { chunks, uninspected } = buildChunks(side.android, side.ios, scope ? NEW_CODE_MAX_CHUNKS : chunksPerModule, charBudget);
+      const { chunks, uninspected } = planning.firstVersion
+        ? buildChunks(side.android, side.ios, FIRST_NEW_CODE_CHUNKS, charBudget)
+        : buildChunks(side.android, side.ios, scope ? Number.MAX_SAFE_INTEGER : chunksPerModule, charBudget, { wholeChanged: Boolean(scope) });
       const scanKey = createHash("sha256")
         .update(JSON.stringify([PROMPT_VERSION, scanModel(), scanSystem, moduleBrief(request, side.def, side.row), chunks.map((c) => c.text)]))
         .digest("hex")
@@ -1301,6 +1406,10 @@ async function auditOnce(
     });
   };
   plan();
+  if (planning.onPlan) {
+    planning.onPlan(plans);
+    return outcomes;
+  }
 
   for (const item of plans) {
     if (outcomes.has(item.def.id)) continue;
@@ -1453,7 +1562,8 @@ async function auditOnce(
     }
     const scanned = dedupe((JSON.parse(readFileSync(scanFile(item), "utf8")) as { candidates: Candidate[] }).candidates);
     // New-code audit: a candidate that cites no new line is about existing code only.
-    const candidates = scope ? scanned.filter((candidate) => touchesNewCode(candidate.android.join(" "), candidate.ios.join(" "), scope)) : scanned;
+    const inScope = scopeOf(item.def);
+    const candidates = inScope ? scanned.filter((candidate) => touchesNewCode(candidate.android.join(" "), candidate.ios.join(" "), inScope)) : scanned;
     if (candidates.length === 0) {
       outcomes.set(item.def.id, { sections: appendCopyTable(emptySections(specs, item), specs, item) });
       continue;
@@ -1491,7 +1601,8 @@ async function auditOnce(
     let text = outcome.text ?? "";
     if (outcome.stopReason === "max_tokens") text += "\n\n> This report hit the output limit and is cut short.";
     const sections = splitSections(text, specs, entry.item, entry.candidates.length);
-    if (scope) for (const key of Object.keys(sections)) sections[key] = dropUnchangedRows(sections[key], scope).text;
+    const inScope = scopeOf(entry.item.def);
+    if (inScope) for (const key of Object.keys(sections)) sections[key] = dropUnchangedRows(sections[key], inScope).text;
     outcomes.set(entry.item.def.id, {
       sections: appendCopyTable(sections, specs, entry.item),
     });
@@ -1585,12 +1696,48 @@ function verifyUserMessage(request: AuditRequest, item: ModulePlan, candidates: 
   const lines = new Map<string, string[]>();
   const notAttached = new Set<number>();
 
+  // Removed code is not on disk any more: its evidence is the diff the scanner read.
+  const removedDiffs: string[] = [];
+  const cited = new Map<RankedFile, boolean>();
+  const removedDiff = (side: "android" | "ios", ref: Ref): boolean => {
+    const file = item[side].files.find((entry) => entry.source.relativePath === ref.file || entry.source.relativePath.endsWith(`/${ref.file}`));
+    if (!file) {
+      missing.add(`${side === "android" ? "Android" : "iOS"}:${ref.file}`);
+      return false;
+    }
+    const known = cited.get(file);
+    if (known !== undefined) return known;
+    const fits = used + file.body.length <= charBudget;
+    if (!fits) {
+      // A very large diff: only the lines around the citation.
+      const near = file.body.split("\n").filter((line) => {
+        const at = Number(/^[>~-]?(\d+)\|/.exec(line)?.[1] ?? 0);
+        return at >= ref.start - 30 && at <= ref.end + 30;
+      });
+      const text = near.join("\n");
+      if (near.length === 0 || used + text.length > charBudget) return false;
+      used += text.length;
+      removedDiffs.push(`## ${side === "android" ? "Android" : "iOS"}: ${file.source.relativePath} (lines around ${ref.start})`, "```", text, "```", "");
+      return true;
+    }
+    cited.set(file, fits);
+    if (fits) {
+      used += file.body.length;
+      removedDiffs.push(`## ${side === "android" ? "Android" : "iOS"}: ${file.source.relativePath}`, "```", file.body, "```", "");
+    }
+    return fits;
+  };
+
   candidates.forEach((candidate, index) => {
     let attached = false;
     for (const side of ["android", "ios"] as const) {
       for (const raw of candidate[side]) {
         const ref = parseRef(raw);
         if (!ref) continue;
+        if (isRemovedDef(item.def)) {
+          if (removedDiff(side, ref)) attached = true;
+          continue;
+        }
         const source = byPath[side].get(ref.file) ?? findBySuffix(byPath[side], ref.file);
         if (!source) {
           missing.add(`${side === "android" ? "Android" : "iOS"}:${ref.file}`);
@@ -1635,6 +1782,7 @@ function verifyUserMessage(request: AuditRequest, item: ModulePlan, candidates: 
     "# Source at the cited locations (original line numbers)",
     "",
   ];
+  out.push(...removedDiffs);
   for (const side of ["android", "ios"] as const) {
     for (const [file, ranges] of windows[side]) {
       const fileLines = lines.get(`${side}:${file}`)!;
@@ -1650,7 +1798,7 @@ function verifyUserMessage(request: AuditRequest, item: ModulePlan, candidates: 
   }
   // Screen code for the layout views, from room the snippets left unused —
   // the snippet cap is unchanged, so this never raises the planned budget.
-  const screens = screenSection(item, Math.min(charBudget - used, Math.floor(charBudget * SCREEN_SHARE)));
+  const screens = isRemovedDef(item.def) ? "" : screenSection(item, Math.min(charBudget - used, Math.floor(charBudget * SCREEN_SHARE)));
   if (screens) out.push(screens, "");
   out.push(coverageNote(item));
   return out.join("\n");
@@ -1756,12 +1904,13 @@ function mergeRanges(ranges: [number, number][]): [number, number][] {
   return out;
 }
 
-function coverageCounts(item: ModulePlan): { android: string; ios: string; cut: number; excerpted: number } {
-  const seen = (side: "android" | "ios") => item.chunks.reduce((total, chunk) => total + chunk[side].length, 0);
+function coverageCounts(item: ModulePlan): { android: string; ios: string; cut: number; excerpted: number; inParts: number } {
+  const seen = (side: "android" | "ios") => new Set(item.chunks.flatMap((chunk) => chunk[side].map((file) => file.source.relativePath))).size;
   const all = item.chunks.flatMap((chunk) => [...chunk.android, ...chunk.ios]);
   const cut = all.filter((file) => file.cutAtLine).length;
   const excerpted = all.filter((file) => file.excerpted).length;
-  return { android: `${seen("android")}/${item.android.matched}`, ios: `${seen("ios")}/${item.ios.matched}`, cut, excerpted };
+  const inParts = all.filter((file) => file.part?.index === 1).length;
+  return { android: `${seen("android")}/${item.android.matched}`, ios: `${seen("ios")}/${item.ios.matched}`, cut, excerpted, inParts };
 }
 
 function coverageNote(item: ModulePlan): string {
@@ -1784,9 +1933,9 @@ function coverageFooter(item: ModulePlan, candidates: number): string {
   const reference = (side: Side) => side.files.filter((file) => file.reference).length;
   const diffNote =
     changed(item.android) + changed(item.ios) + reference(item.android) + reference(item.ios) > 0
-      ? ` **New-code audit:** ${changed(item.android)} Android and ${changed(item.ios)} iOS changed file(s) in this module; ${reference(item.android) + reference(item.ios)} unchanged file(s) of this module attached only for context and to compare with. Findings are kept only where they cite a new line.`
+      ? ` **New-code audit:** ${changed(item.android)} Android and ${changed(item.ios)} iOS changed file(s) in this module; ${reference(item.android) + reference(item.ios)} unchanged file(s) of this module attached only for context and to compare with. ${isRemovedDef(item.def) ? "This section covers removed code; findings are kept only where something was removed." : "Findings are kept only where they cite a new line."}`
       : "";
-  return `> **Budget audit coverage** — ${scanModel()} scanned ${counts.android} matching Android and ${counts.ios} matching iOS source files (tests excluded${counts.excerpted ? `; ${counts.excerpted} large shared files excerpted around module mentions` : ""}${counts.cut ? `; ${counts.cut} cut short` : ""}) and proposed ${candidates} candidate(s); ${verifyModel()} verified them against the cited source. ${unread ? `${unread} lower-ranked matching file(s) were not read, so findings there are not covered.` : "Every matching file was read."}${diffNote}`;
+  return `> **Budget audit coverage** — ${scanModel()} scanned ${counts.android} matching Android and ${counts.ios} matching iOS source files (tests excluded${counts.excerpted ? `; ${counts.excerpted} large shared files excerpted around module mentions` : ""}${counts.inParts ? `; ${counts.inParts} large changed files read in parts` : ""}${counts.cut ? `; ${counts.cut} ${diffNote ? "unchanged reference files " : ""}cut short` : ""}) and proposed ${candidates} candidate(s); ${verifyModel()} verified them against the cited source. ${unread ? `${unread} lower-ranked matching file(s) were not read, so findings there are not covered.` : diffNote ? "Every changed file was read in full." : "Every matching file was read."}${diffNote}`;
 }
 
 function emptySections(specs: PassSpec[], item: ModulePlan): Record<string, string> {

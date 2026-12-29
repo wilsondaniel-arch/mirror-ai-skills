@@ -35,6 +35,21 @@ done
 
 json() { node -e 'const v=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))[process.argv[2]];process.stdout.write(v==null?"":String(v))' "$1" "$2"; }
 
+# A new-code report made before coverage was measured left large files partly unread and did not look at
+# removed code. Publishing it again first audits that remainder and adds it to the same report, so the
+# session can continue here: same folder, no second Jira ticket. MIRROR_AI_SECOND_PASS=off publishes it as it is.
+if [ "${MIRROR_AI_SECOND_PASS:-}" != off ] && [ -n "${MIRROR_AI_ANDROID_PATH:-}" ] && [ -n "${MIRROR_AI_IOS_PATH:-}" ] \
+  && ! grep -q '^## New code coverage$' "$ART/parity-report.md" \
+  && node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.exit(r.scope==="project"&&r.diff&&(r.diff.android?.base||r.diff.ios?.base)?0:1)' "$ART/run.json"; then
+  code=0
+  MIRROR_AI_SECOND_PASS=only bash "$APP/scripts/ark-audit.sh" audit "$MIRROR_AI_ANDROID_PATH" "$MIRROR_AI_IOS_PATH" "$ART" || code=$?
+  # 3: not a report a second pass can complete (other commits, unfinished modules); publish it unchanged.
+  if [ "$code" != 0 ] && [ "$code" != 3 ]; then
+    echo "ark-publish: the second pass failed (exit $code); nothing published, the report already online is unchanged" >&2
+    exit 1
+  fi
+fi
+
 # Fold the Jira key and link in from the Jira stage, when it ran.
 RUN_JSON="$(mktemp)"
 node -e '
@@ -184,7 +199,7 @@ publish_once() {
     DEST_FIXED=1
   fi
   mkdir -p "$DEST" reports/caribbean reports/panama reports/lcpr
-  for f in parity-report.md parity-report.ui.md parity-report.html parity-report.pdf summary.json security-rules.source.txt proposed-security-rules.md; do
+  for f in parity-report.md parity-report.ui.md parity-report.html parity-report.pdf summary.json security-rules.source.txt proposed-security-rules.md coverage.json; do
     [ -f "$ART/$f" ] && cp "$ART/$f" "$DEST/$f"
   done
   cp "$RUN_JSON" "$DEST/run.json"

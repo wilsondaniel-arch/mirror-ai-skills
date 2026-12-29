@@ -1,9 +1,9 @@
-import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { auditModules, estimateBudget, pickRunner } from "./audit.ts";
+import { auditModules, estimateBudget, pickRunner, plannedNewCode } from "./audit.ts";
 import { budgetStatus, changedSources, newCodeClaims } from "./budget-audit.ts";
-import { diffScope } from "./diff-scope.ts";
+import { diffScope, limitDiffTo, type DiffScope } from "./diff-scope.ts";
 import { markdownToHtml } from "./markdown-html.ts";
 import { exportReport, projectFolderName } from "./report-export.ts";
 import { cloneRepository, validateBranch } from "./clone.ts";
@@ -12,7 +12,11 @@ import { buildModuleLeadsMap } from "./leads-builder.ts";
 import { loadProjectEnv } from "./load-env.ts";
 import { miscellaneousDef } from "./misc-scope.ts";
 import { SECURITY_MODULE_ID, SECURITY_MODULE_LABEL, securityBaselineDef, securityEnabled } from "./security-scope.ts";
-import { MISC_MODULE_ID } from "./types.ts";
+import { MISC_MODULE_ID, type ModuleDef } from "./types.ts";
+import { splitModules } from "./merge-report.ts";
+import { addShown, emptyShown, measureCoverage, unreadNewCode, withCoverage, type NewCodeCoverage, type ShownLines } from "./new-code-coverage.ts";
+import { REMOVED_MODULE_ID, removedCodeDef, removedFiles } from "./removed-code.ts";
+import { moduleKeyOf } from "./report-summary.ts";
 import { listSavedReports, reportsDir } from "./report-store.ts";
 import { scrubCommits } from "./no-commit.ts";
 
@@ -141,37 +145,112 @@ export async function main(argv: string[]): Promise<number> {
   }
   // New-code audit: only sections with changed files are audited and reported.
   const newCode = diffScope(checkouts.androidPath, checkouts.iosPath);
+  const coverageFile = flag(argv, "--coverage-out");
+  const priorFile = flag(argv, "--second-pass");
+  const coverageOnly = flag(argv, "--coverage-only");
+  const everySection = defs.map((def) => ({ ...def }));
+  const requestFor = (items: ModuleDef[]) => ({
+    androidPath: checkouts.androidPath,
+    iosPath: checkouts.iosPath,
+    rows: selected,
+    defs: items,
+    projectRoot,
+    mode: "module" as const,
+  });
+  let firstPass: ShownLines | null = null;
+  let secondPassLines = 0;
+  if ((priorFile || coverageOnly) && !newCode) {
+    console.error("--second-pass and --coverage-only need a new-code audit (MIRROR_AI_BASE_BRANCH).");
+    return 1;
+  }
   if (newCode) {
     for (const [name, repo] of [["Android", newCode.android], ["iOS", newCode.ios]] as const) {
       note(repo.base ? `New-code audit, ${name}: ${repo.files.size} changed file(s), ${repo.addedLines} new line(s) since ${repo.base} (common commit ${repo.mergeBase.slice(0, 10)}).` : `New-code audit, ${name}: no base branch, whole code.`);
     }
-    // Changed code no module's changes are about (a banner call added to a shared API list) goes to Miscellaneous.
-    const claimed = { android: new Set<string>(), ios: new Set<string>() };
-    const skipped: typeof defs = [];
-    for (const def of defs.filter((item) => !item.files)) {
-      const claims = newCodeClaims(def, checkouts.androidPath, checkouts.iosPath, newCode);
-      claims.android.forEach((file) => claimed.android.add(file));
-      claims.ios.forEach((file) => claimed.ios.add(file));
-      if (claims.android.length + claims.ios.length === 0) skipped.push(def);
+    if (priorFile) {
+      if (!whole) {
+        console.error("--second-pass completes a whole-project report; run it with --all.");
+        return 1;
+      }
+      const wrong = differentCode(flag(argv, "--run"), newCode);
+      if (wrong) {
+        console.error(`Second pass refused: ${wrong}. It must read exactly the code the first report covers.`);
+        return 1;
+      }
+      const prior = readFileSync(priorFile, "utf8");
+      const before = everySection.map((def) => ({ ...def }));
+      keepNewCodeSections(before, checkouts, newCode);
+      const planned = await plannedNewCode(requestFor(before), true);
+      const failed = failedSections(prior);
+      firstPass = emptyShown();
+      for (const def of before) {
+        const lines = planned.get(def.id);
+        if (!lines) continue;
+        const said = cutShortIn(prior, def.label);
+        if (said !== null && said !== lines.cut) {
+          console.error(`Second pass refused: ${def.label} had ${said} file(s) cut short in the report, but ${lines.cut} when planned again, so what the first pass read cannot be known. Run a fresh audit (MIRROR_AI_FRESH=1).`);
+          return 1;
+        }
+        if (!failed.has(moduleKeyOf(def.label))) addShown(firstPass, lines);
+      }
+      const unread = unreadNewCode(checkouts.androidPath, checkouts.iosPath, newCode, firstPass);
+      secondPassLines = [...unread.android.values(), ...unread.ios.values()].flat().reduce((sum, [from, to]) => sum + to - from + 1, 0);
+      note(`Second pass: the first one left ${secondPassLines} new line(s) unread in ${unread.android.size} Android and ${unread.ios.size} iOS file(s).`);
+      for (const [name, files] of [["Android", unread.android], ["iOS", unread.ios]] as const) {
+        for (const [file, ranges] of files) note(`  ${name} ${file}: ${ranges.map(([from, to]) => `${from}-${to}`).join(", ")}`);
+      }
+      limitDiffTo(unread);
     }
-    const misc = defs.find((def) => def.id === MISC_MODULE_ID);
-    if (misc?.files) {
-      const orphans = (root: string, files: Map<string, [number, number][]>, taken: Set<string>) => changedSources(root, files).filter((file) => !taken.has(file));
-      misc.files = {
-        android: [...new Set([...misc.files.android, ...orphans(checkouts.androidPath, newCode.android.files, claimed.android)])],
-        ios: [...new Set([...misc.files.ios, ...orphans(checkouts.iosPath, newCode.ios.files, claimed.ios)])],
-      };
+    const inScope = diffScope(checkouts.androidPath, checkouts.iosPath)!;
+    const skipped = keepNewCodeSections(defs, checkouts, inScope);
+    if (skipped.length) note(`No ${priorFile ? "unread " : ""}new code, not audited: ${skipped.map((def) => def.label).join(", ")}.`);
+    // What the branch removed is a section of its own: an added-lines audit cannot see a check that was taken out.
+    const removed = whole ? removedCodeDef(checkouts.androidPath, checkouts.iosPath, newCode) : null;
+    if (removed) {
+      defs.push(removed);
+      const lines = (root: string, side: DiffScope["android"]) => removedFiles(root, side).reduce((sum, file) => sum + file.removed.length, 0);
+      note(`Removed code: ${lines(checkouts.androidPath, newCode.android)} Android line(s) in ${removed.files!.android.length} file(s), ${lines(checkouts.iosPath, newCode.ios)} iOS line(s) in ${removed.files!.ios.length} file(s).`);
     }
-    for (const def of defs.filter((item) => item.files)) {
-      const claims = newCodeClaims(def, checkouts.androidPath, checkouts.iosPath, newCode);
-      if (claims.android.length + claims.ios.length === 0) skipped.push(def);
-    }
-    for (const def of skipped) defs.splice(defs.indexOf(def), 1);
-    if (skipped.length) note(`No new code, not audited: ${skipped.map((def) => def.label).join(", ")}.`);
     if (defs.length === 0) {
       console.error("New-code audit: no section has new code since the base branch, so there is nothing to audit.");
       return 1;
     }
+  }
+  const coverageOf = async (markdown: string): Promise<NewCodeCoverage> => {
+    const planned = await plannedNewCode(requestFor(defs));
+    // A section that could not be produced read nothing that counts.
+    const failed = failedSections(markdown);
+    const shown = firstPass ?? emptyShown();
+    for (const def of defs) {
+      const lines = planned.get(def.id);
+      if (lines && def.id !== REMOVED_MODULE_ID && !failed.has(moduleKeyOf(def.label))) addShown(shown, lines);
+    }
+    const removedDef = defs.find((def) => def.id === REMOVED_MODULE_ID);
+    const gone = removedDef && !failed.has(moduleKeyOf(removedDef.label)) ? planned.get(removedDef.id) : undefined;
+    const side = (root: string, repo: DiffScope["android"], sent?: Map<string, Set<number>>) => ({
+      total: removedFiles(root, repo).reduce((sum, file) => sum + new Set(file.removed).size, 0),
+      sent: [...(sent?.values() ?? [])].reduce((sum, lines) => sum + lines.size, 0),
+    });
+    return measureCoverage({
+      androidPath: checkouts.androidPath,
+      iosPath: checkouts.iosPath,
+      scope: newCode!,
+      shown,
+      removed: { android: side(checkouts.androidPath, newCode!.android, gone?.android), ios: side(checkouts.iosPath, newCode!.ios, gone?.ios) },
+      ...(firstPass ? { passes: 2, secondPassLines } : {}),
+    });
+  };
+  const writeCoverage = (coverage: NewCodeCoverage) => {
+    if (coverageFile) writeFileSync(path.resolve(coverageFile), `${JSON.stringify(coverage, null, 2)}\n`);
+    const { android, ios } = coverage;
+    note(`New code coverage: ${coverage.complete ? "complete" : "INCOMPLETE"}; ${android.sent + ios.sent} of ${android.sent + ios.sent + android.unread + ios.unread} new code line(s) read, ${android.removedSent + ios.removedSent} of ${android.removedLines + ios.removedLines} removed line(s) read.`);
+  };
+  if (coverageOnly) {
+    const markdown = readFileSync(coverageOnly, "utf8");
+    const coverage = await coverageOf(markdown);
+    writeFileSync(coverageOnly, withCoverage(markdown, coverage));
+    writeCoverage(coverage);
+    return 0;
   }
   if (argv.includes("--estimate")) {
     note(`Estimating a budget audit of ${defs.length} module(s); nothing is spent.`);
@@ -200,7 +279,13 @@ export async function main(argv: string[]): Promise<number> {
     mode: "module",
     refresh: argv.includes("--refresh"),
   });
-  const markdown = scrubCommits(audit.markdown);
+  let markdown = scrubCommits(audit.markdown);
+  // Measured only for a whole-project run: with a few modules picked, the rest of the diff is out of scope by choice.
+  if (newCode && whole && pickRunner() === "budget") {
+    const coverage = await coverageOf(markdown);
+    writeCoverage(coverage);
+    if (!priorFile) markdown = withCoverage(markdown, coverage);
+  }
   for (const module of audit.modules) {
     if (module.cached) note(`${module.label}: reused the report saved ${module.at?.slice(0, 16).replace("T", " ")}`);
   }
@@ -233,6 +318,60 @@ export async function main(argv: string[]): Promise<number> {
     );
   }
   return 0;
+}
+
+/**
+ * Keeps only the sections with new code and returns the ones dropped. Changed code no
+ * module's changes are about (a banner call added to a shared API list) goes to Miscellaneous.
+ */
+function keepNewCodeSections(defs: ModuleDef[], checkouts: { androidPath: string; iosPath: string }, newCode: DiffScope): ModuleDef[] {
+  const claimed = { android: new Set<string>(), ios: new Set<string>() };
+  const skipped: ModuleDef[] = [];
+  for (const def of defs.filter((item) => !item.files)) {
+    const claims = newCodeClaims(def, checkouts.androidPath, checkouts.iosPath, newCode);
+    claims.android.forEach((file) => claimed.android.add(file));
+    claims.ios.forEach((file) => claimed.ios.add(file));
+    if (claims.android.length + claims.ios.length === 0) skipped.push(def);
+  }
+  const misc = defs.find((def) => def.id === MISC_MODULE_ID);
+  if (misc?.files) {
+    const orphans = (root: string, files: DiffScope["android"]["files"], taken: Set<string>) => changedSources(root, files).filter((file) => !taken.has(file));
+    misc.files = {
+      android: [...new Set([...misc.files.android, ...orphans(checkouts.androidPath, newCode.android.files, claimed.android)])],
+      ios: [...new Set([...misc.files.ios, ...orphans(checkouts.iosPath, newCode.ios.files, claimed.ios)])],
+    };
+  }
+  for (const def of defs.filter((item) => item.files)) {
+    const claims = newCodeClaims(def, checkouts.androidPath, checkouts.iosPath, newCode);
+    if (claims.android.length + claims.ios.length === 0) skipped.push(def);
+  }
+  for (const def of skipped) defs.splice(defs.indexOf(def), 1);
+  return skipped;
+}
+
+/** Why this checkout is not the code run.json describes, or "" when it is. */
+export function differentCode(runFile: string | undefined, newCode: DiffScope): string {
+  if (!runFile || !existsSync(runFile)) return "run.json of the first report is missing";
+  const run = JSON.parse(readFileSync(runFile, "utf8")) as { diff?: Record<string, { base?: string; mergeBase?: string; head?: string }> };
+  for (const side of ["android", "ios"] as const) {
+    const before = run.diff?.[side];
+    for (const field of ["base", "mergeBase", "head"] as const) {
+      if ((before?.[field] ?? "") !== newCode[side][field]) return `${side} ${field} is ${newCode[side][field] || "none"}, the report has ${before?.[field] || "none"}`;
+    }
+  }
+  return "";
+}
+
+/** Keys of the modules with a section that could not be produced. */
+function failedSections(markdown: string): Set<string> {
+  return new Set(splitModules(markdown).modules.filter((block) => /could not be produced/i.test(block.markdown)).map((block) => moduleKeyOf(block.label)));
+}
+
+/** How many files the report says were cut short in a module; null when it has no coverage note. */
+export function cutShortIn(markdown: string, label: string): number | null {
+  const block = splitModules(markdown).modules.find((item) => moduleKeyOf(item.label) === moduleKeyOf(label));
+  const noteLine = block?.markdown.split("\n").find((line) => line.includes("Budget audit coverage"));
+  return noteLine ? Number(/(\d+) cut short/.exec(noteLine)?.[1] ?? 0) : null;
 }
 
 interface Repo {
@@ -321,6 +460,10 @@ function usage(): string {
     "                          for platform-only modules, modules missing from the enum and unmapped code",
     "  --estimate              With the budget runner: plan the audit and print its cost; spend nothing",
     "  --out <file>            Write the report to a file instead of stdout",
+    "  --coverage-out <file>   New-code audit with --all: write what was read, line by line, as JSON",
+    "  --second-pass <report>  New-code audit with --all: audit only the new and removed code an earlier",
+    "                          report (with --run <run.json>) had not read; append-report.ts adds it in",
+    "  --coverage-only <report>  Measure a finished report's coverage again and rewrite that section",
     "  --refresh               Audit again even if a report was already saved",
     "  --reports               List every saved report and stop",
     "",

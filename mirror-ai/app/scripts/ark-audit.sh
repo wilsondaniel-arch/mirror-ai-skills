@@ -23,6 +23,10 @@
 #   MIRROR_AI_BASE_BRANCH              new-code audit: only what the branch adds since this base (as a PR into it);
 #                                      MIRROR_AI_ANDROID_BASE_BRANCH / _IOS_BASE_BRANCH per platform; or a line
 #                                      in <out_dir>/audit-base.txt (the Ark flow writes it from its base branch input)
+#                                      Large changed files are read in parts, removed code gets its own section, and
+#                                      coverage.json + the report's "New code coverage" say what was read.
+#   MIRROR_AI_SECOND_PASS=only         only complete <out_dir>'s new-code report made before coverage was
+#                                      measured: audit what it had not read, add the findings to it (else do nothing)
 #   MIRROR_AI_HARDCODED_COPY=off       leave out the hard-coded strings check (also: a line
 #                                      "no-hardcoded-strings" in audit-skills.txt, which the flow
 #                                      writes when its hardcoded_strings input is "no")
@@ -158,6 +162,7 @@ WANTED="${MIRROR_AI_MODULES:-${MIRROR_AI_MODULE:-}}"
 # and some of its modules could not be produced (a usage limit, a timeout),
 # redo only those modules and merge them into it. MIRROR_AI_FRESH=1 opts out.
 PREVIOUS_SCOPE=""
+SECOND_PASS=""
 if [ -z "${MIRROR_AI_FRESH:-}" ] && [ -f "$OUT/parity-report.md" ] && [ -f "$OUT/run.json" ]; then
   SAME_CODE="$(ANDROID_HEAD="$(git -C "$ANDROID" rev-parse HEAD 2>/dev/null || true)" IOS_HEAD="$(git -C "$IOS" rev-parse HEAD 2>/dev/null || true)" node -e '
     const run = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
@@ -172,10 +177,19 @@ if [ -z "${MIRROR_AI_FRESH:-}" ] && [ -f "$OUT/parity-report.md" ] && [ -f "$OUT
       PREVIOUS_SCOPE="$SAME_CODE"
       WANTED="$REDO"
       echo "completing the earlier report of these commits: redoing $REDO" >&2
+    elif [ "$SAME_CODE" = "project" ] && [ -z "$WANTED" ] && [ -z "${MIRROR_AI_COMMON:-}${MIRROR_AI_SHARD:-}" ] && [ -n "${MIRROR_AI_BASE_BRANCH:-}${MIRROR_AI_ANDROID_BASE_BRANCH:-}${MIRROR_AI_IOS_BASE_BRANCH:-}" ] \
+      && ! grep -q '^## New code coverage$' "$OUT/parity-report.md"; then
+      # Made before coverage was measured: large files were cut short and removed code was not looked at.
+      SECOND_PASS=1
+      echo "second pass: auditing only the new and removed code the earlier report had not read" >&2
     else
       echo "the earlier report of these commits is complete; rerunning in full" >&2
     fi
   fi
+fi
+if [ "${MIRROR_AI_SECOND_PASS:-}" = only ] && [ -z "$SECOND_PASS" ]; then
+  echo "second pass: the report in $OUT is not a finished whole-project new-code report of these commits and base without coverage; nothing done" >&2
+  exit 3
 fi
 # MIRROR_AI_SHARD=i/n audits every n-th module starting at the i-th (whole-project
 # order), so a long audit can run as n short pipeline sessions and be merged.
@@ -235,6 +249,13 @@ fetch_security_rules() {
   [ -n "${MIRROR_AI_SECURITY:-}" ] || return 0
   if [ -n "${MIRROR_AI_SECURITY_RULES:-}" ]; then
     echo "security rules: ${MIRROR_AI_SECURITY_RULES_SOURCE:-$MIRROR_AI_SECURITY_RULES}" | tee -a "$LOG" >&2
+    return 0
+  fi
+  # A second pass works out what the first one read from its prompts, so it needs the same rules.
+  if [ -n "$SECOND_PASS" ] && [ -s "$OUT/security-rules.md" ]; then
+    MIRROR_AI_SECURITY_RULES_SOURCE="$(cat "$OUT/security-rules.source.txt" 2>/dev/null || echo "rules of the first pass")"
+    export MIRROR_AI_SECURITY_RULES="$OUT/security-rules.md" MIRROR_AI_SECURITY_RULES_SOURCE
+    echo "security rules: those of the first pass ($MIRROR_AI_SECURITY_RULES_SOURCE)" | tee -a "$LOG" >&2
     return 0
   fi
   local repo="${MIRROR_AI_RULES_REPO:-${MIRROR_AI_REPORTS_REPO:-git@ssh.bitbucket.org:paytmteam/superapp-workspace.git}}"
@@ -337,15 +358,54 @@ fail_if_nothing_produced() {
     }' "$OUT/summary.json"
 }
 
+# What a new-code audit read, line by line, also goes into run.json.
+record_coverage() {
+  [ -f "$OUT/coverage.json" ] && [ -f "$OUT/run.json" ] || return 0
+  node -e '
+    const fs = require("fs"), [runFile, file] = process.argv.slice(1);
+    const run = JSON.parse(fs.readFileSync(runFile, "utf8")), c = JSON.parse(fs.readFileSync(file, "utf8"));
+    run.coverage = { complete: c.complete, passes: c.passes, android: c.android, ios: c.ios };
+    fs.writeFileSync(runFile, JSON.stringify(run, null, 2) + "\n");' "$OUT/run.json" "$OUT/coverage.json" || echo "warning: coverage not recorded in run.json" >&2
+}
+
+# Second pass: same report, same folder, same run.json; only findings and the coverage section are added.
+if [ -n "$SECOND_PASS" ]; then
+  rm -f "$OUT/coverage.json"
+  EXTRA="$(mktemp -d)"
+  npm run audit --silent -- --android "$ANDROID" --ios "$IOS" --all --second-pass "$OUT/parity-report.md" --run "$OUT/run.json" \
+    --coverage-out "$EXTRA/coverage.json" --out "$EXTRA/second-pass.md" 2>&1 | tee -a "$LOG" >&2
+  cp "$OUT/parity-report.md" "$OUT/parity-report.first-pass.md"
+  node --experimental-strip-types src/append-report.ts "$OUT" "$EXTRA/second-pass.md" "$EXTRA/coverage.json" 2>&1 | tee -a "$LOG" >&2
+  cp "$EXTRA/coverage.json" "$OUT/coverage.json"
+  cp "$EXTRA/second-pass.md" "$OUT/second-pass.md"
+  rm -rf "$EXTRA"
+  record_coverage
+  render_report_ui
+  write_rule_proposals
+  echo "Report: $OUT/parity-report.md" >&2
+  exit 0
+fi
+
+COVERAGE_ARGS=()
+if [ "${SELECT[0]}" = "--all" ] && [ -n "${MIRROR_AI_BASE_BRANCH:-}${MIRROR_AI_ANDROID_BASE_BRANCH:-}${MIRROR_AI_IOS_BASE_BRANCH:-}" ]; then
+  COVERAGE_ARGS=(--coverage-out "$OUT/coverage.json")
+fi
+rm -f "$OUT/coverage.json"
+
 # The report is written by the tool, not by an agent, so it matches a local run exactly.
 if [ -n "$PREVIOUS_SCOPE" ]; then
   npm run audit --silent -- --android "$ANDROID" --ios "$IOS" "${SELECT[@]}" --out "$OUT/redone-modules.md" 2>&1 | tee -a "$LOG" >&2
   node --experimental-strip-types src/merge-report.ts "$OUT" "$OUT/redone-modules.md" 2>&1 | tee -a "$LOG" >&2
   rm -f "$OUT/redone-modules.md"
+  if [ "$PREVIOUS_SCOPE" = "project" ] && grep -q '^## New code coverage$' "$OUT/parity-report.md"; then
+    npm run audit --silent -- --android "$ANDROID" --ios "$IOS" --all --coverage-only "$OUT/parity-report.md" --coverage-out "$OUT/coverage.json" 2>&1 | tee -a "$LOG" >&2 \
+      || echo "warning: coverage not measured again after the merge" >&2
+  fi
   # The run keeps the scope it started with; only the missing modules were redone.
   read -r RUN_SCOPE RUN_MODULES <<<"$PREVIOUS_SCOPE" || true
   node --experimental-strip-types src/run-meta.ts --out-dir "$OUT" --android "$ANDROID" --ios "$IOS" --scope "$RUN_SCOPE" --modules "${RUN_MODULES:-}" 2>&1 | tee -a "$LOG" >&2 || echo "warning: run.json not written" >&2
   reserve_report_folder 2>&1 | tee -a "$LOG" >&2 || true
+  record_coverage
   node -e '
     const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
     const t = s.totals;
@@ -356,7 +416,7 @@ if [ -n "$PREVIOUS_SCOPE" ]; then
   fail_if_nothing_produced || exit 1
   exit 0
 fi
-npm run audit --silent -- --android "$ANDROID" --ios "$IOS" "${SELECT[@]}" --out "$OUT/parity-report.md" 2>&1 | tee -a "$LOG" >&2
+npm run audit --silent -- --android "$ANDROID" --ios "$IOS" "${SELECT[@]}" ${COVERAGE_ARGS[@]+"${COVERAGE_ARGS[@]}"} --out "$OUT/parity-report.md" 2>&1 | tee -a "$LOG" >&2
 
 # The CLI also saved .md/.html/.pdf in "generated reports/<project>/"; copy the HTML and PDF next to the Markdown.
 SAVED="$(grep -o 'Saved in "[^"]*": [^,]*\.md' "$LOG" | tail -1 || true)"
@@ -375,6 +435,7 @@ else RUN_SCOPE=modules; RUN_MODULES="${WANTED//,/ }"; fi
 node --experimental-strip-types src/report-summary.ts "$OUT/parity-report.md" --out "$OUT/summary.json" 2>&1 | tee -a "$LOG" >&2 || echo "warning: summary.json not written" >&2
 node --experimental-strip-types src/run-meta.ts --out-dir "$OUT" --android "$ANDROID" --ios "$IOS" --scope "$RUN_SCOPE" --modules "$RUN_MODULES" 2>&1 | tee -a "$LOG" >&2 || echo "warning: run.json not written" >&2
 reserve_report_folder 2>&1 | tee -a "$LOG" >&2 || true
+record_coverage
 render_report_ui
 write_rule_proposals
 

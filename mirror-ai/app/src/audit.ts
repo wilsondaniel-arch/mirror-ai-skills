@@ -35,7 +35,7 @@ import {
   ensureCodegraphIndex,
   rankFilesForKeywords,
 } from "./codegraph.ts";
-import { auditModuleOnBudget, estimateBudgetAudit, hardcodedCopyEnabled, type BudgetEstimate } from "./budget-audit.ts";
+import { auditModuleOnBudget, estimateBudgetAudit, hardcodedCopyEnabled, plannedLines, type BudgetEstimate, type PlannedLines } from "./budget-audit.ts";
 import { isSecurityDef, passesFor, SECURITY_SKILL, securityEnabled } from "./security-scope.ts";
 import { loadSecurityRules, securityRulesPrompt } from "./security-rules.ts";
 const MAX_FILES_PER_SIDE = 40;
@@ -385,6 +385,20 @@ export function estimateBudget(request: AuditRequest): Promise<BudgetEstimate> {
   const specs = passes.map((item) => ({ pass: item, spec: passSpec(request, item) }));
   const pending = request.defs.filter((item) => !isSecurityDef(item) && passes.some((candidate) => !savedPass(request, item, candidate)));
   return estimateBudgetAudit(request, pending, specs);
+}
+
+/** What a new-code audit of these modules sends to the scan model, per module; spends nothing. */
+export async function plannedNewCode(request: AuditRequest, firstVersion = false): Promise<Map<string, PlannedLines>> {
+  const all = auditPasses(request.projectRoot);
+  const out = new Map<string, PlannedLines>();
+  // The App-wide Security section is planned apart, as it is audited: its prompt is shorter.
+  for (const security of [false, true]) {
+    const defs = request.defs.filter((def) => isSecurityDef(def) === security);
+    if (defs.length === 0) continue;
+    const specs = passesFor(defs[0], all).map((item) => ({ pass: item, spec: passSpec(request, item) }));
+    for (const [id, lines] of await plannedLines(request, defs, specs, firstVersion)) out.set(id, lines);
+  }
+  return out;
 }
 
 async function runBudget(pass: AuditPass, request: AuditRequest, def: ModuleDef): Promise<string> {

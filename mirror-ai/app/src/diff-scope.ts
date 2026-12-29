@@ -2,7 +2,7 @@
  * New-code audit: only the code a pull request from the audited branch into a base
  * branch would add. Each repository is compared with the point where it left the
  * base (`git diff <base>...HEAD`, what Bitbucket shows on a PR), and only added and
- * changed lines count; deletions add no new code.
+ * changed lines count here; what a branch removed is audited apart (removed-code.ts).
  *
  * Within a module, the platform whose code changed shows only its changed files.
  * The other platform's code for the same module is attached unchanged, as the
@@ -32,7 +32,7 @@ export interface DiffScope {
   ios: RepoDiff;
 }
 
-function git(repo: string, args: string[], timeout = 120_000): { ok: boolean; out: string } {
+export function git(repo: string, args: string[], timeout = 120_000): { ok: boolean; out: string } {
   const result = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", timeout, maxBuffer: 512 * 1024 * 1024 });
   return { ok: result.status === 0, out: (result.stdout ?? "").trim() };
 }
@@ -101,10 +101,26 @@ export function repoDiff(repo: string, base: string): RepoDiff {
 
 let cached: { key: string; scope: DiffScope | null } | null = null;
 
+/** Set for a second pass: only these new lines are in scope, everything else counts as existing code. */
+let only: { android: Map<string, Ranges>; ios: Map<string, Ranges> } | null = null;
+export function limitDiffTo(lines: typeof only): void {
+  only = lines;
+}
+
+function limited(scope: DiffScope | null): DiffScope | null {
+  if (!scope || !only) return scope;
+  const side = (repo: RepoDiff, files: Map<string, Ranges>): RepoDiff => ({
+    ...repo,
+    files,
+    addedLines: [...files.values()].flat().reduce((sum, [from, to]) => sum + to - from + 1, 0),
+  });
+  return { android: side(scope.android, only.android), ios: side(scope.ios, only.ios) };
+}
+
 /** The new-code scope of this audit, or null for a whole-code audit. */
 export function diffScope(androidPath: string, iosPath: string, env: NodeJS.ProcessEnv = process.env): DiffScope | null {
   const key = [androidPath, iosPath, baseBranchFor("android", env), baseBranchFor("ios", env)].join("|");
-  if (cached?.key === key) return cached.scope;
+  if (cached?.key === key) return limited(cached.scope);
   let scope: DiffScope | null = null;
   if (diffModeOn(env)) {
     const empty = (base: string): RepoDiff => ({ base, mergeBase: "", head: "", files: new Map(), addedLines: 0 });
@@ -116,12 +132,13 @@ export function diffScope(androidPath: string, iosPath: string, env: NodeJS.Proc
     };
   }
   cached = { key, scope };
-  return scope;
+  return limited(scope);
 }
 
 /** For tests: forget the computed scope. */
 export function clearDiffScope(): void {
   cached = null;
+  only = null;
 }
 
 export function inRanges(line: number, ranges: Ranges | undefined): boolean {
@@ -201,11 +218,14 @@ export function touchesNewCode(android: string, ios: string, scope: DiffScope): 
 /** Part of a saved report's identity: the base branches and merge-base commits, or "" for a whole-code audit. */
 export function diffIdentity(androidPath: string, iosPath: string, env: NodeJS.ProcessEnv = process.env): string {
   const scope = diffScope(androidPath, iosPath, env);
-  return scope ? `\u0000new-code:${scope.android.base}@${scope.android.mergeBase}|${scope.ios.base}@${scope.ios.mergeBase}` : "";
+  if (!scope) return "";
+  // "whole-files": sections saved when large changed files were still cut short must not be reused.
+  const part = only ? `|only:${JSON.stringify([[...only.android], [...only.ios]])}` : "";
+  return `\u0000new-code:${scope.android.base}@${scope.android.mergeBase}|${scope.ios.base}@${scope.ios.mergeBase}|whole-files${part}`;
 }
 
 /** A line that opens a declaration (function, type, extension), in Kotlin, Java or Swift. */
-const DECLARATION = /^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|private|internal|protected|open|override|final|static|suspend|inline|data|sealed|abstract|fileprivate|mutating|async|class|@MainActor)\s+)*(?:fun|func|class|struct|enum|object|interface|protocol|extension|init)\b/;
+export const DECLARATION = /^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|private|internal|protected|open|override|final|static|suspend|inline|data|sealed|abstract|fileprivate|mutating|async|class|@MainActor)\s+)*(?:fun|func|class|struct|enum|object|interface|protocol|extension|init)\b/;
 
 /**
  * Whether a changed file's new code belongs to a module: the file is named for the

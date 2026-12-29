@@ -115,6 +115,8 @@ export const MIN_COVERAGE = 0.8;
 const MODULE_HEADING = /^# Business logic audit — (.+)$/;
 /** moduleKeyOf("App-wide Security"). */
 const SECURITY_MODULE_KEY = "appwidesecurity";
+/** moduleKeyOf("Removed code"): what a branch deleted is not a module either, so it stays out of the parity score. */
+const REMOVED_MODULE_KEY = "removedcode";
 /** Security rows also cite config files: manifests, plists, ProGuard, gradle, lockfiles. */
 const SECURITY_FILE_REF = /[A-Za-z0-9_.+\-/]+\.(?:kt|kts|java|swift|xml|plist|pro|gradle|toml|entitlements|xcconfig|resolved|lock)\b/g;
 const FILE_REF = /[A-Za-z0-9_.+\-/]+\.(?:kt|kts|java|swift)\b/g;
@@ -126,7 +128,7 @@ export function moduleKeyOf(label: string): string {
 export function summarizeReport(markdown: string): ReportSummary {
   const modules = splitModules(markdown).map(({ label, body }) => summarizeModule(label, body));
   // The App-wide Security section has no parity matrix: like Miscellaneous, it never counts toward the parity score.
-  const scored = modules.filter((module) => !module.miscellaneous && module.key !== SECURITY_MODULE_KEY && module.score !== null);
+  const scored = modules.filter((module) => !module.miscellaneous && module.key !== SECURITY_MODULE_KEY && module.key !== REMOVED_MODULE_KEY && module.score !== null);
   const totals = {
     modules: modules.length,
     incompleteModules: modules.filter((module) => module.incompleteSections.length > 0).length,

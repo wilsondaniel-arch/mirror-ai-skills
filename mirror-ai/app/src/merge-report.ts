@@ -127,6 +127,7 @@ export async function main(argv: string[]): Promise<number> {
     console.error("Usage: node src/merge-report.ts <run-dir> <redone.md> | --incomplete <run-dir>");
     return 1;
   }
+  // The coverage section (a preamble) is measured again after the merge by audit-cli --coverage-only.
   const merged = mergeReports(readFileSync(mdFile, "utf8"), readFileSync(redoneFile, "utf8"));
   writeFileSync(mdFile, scrubCommits(merged.markdown));
   const pdfNote = await rerender(dir, merged.markdown);
