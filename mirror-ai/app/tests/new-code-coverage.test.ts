@@ -8,7 +8,7 @@ import { appendPass } from "../src/append-report.ts";
 import { differentCode, cutShortIn } from "../src/audit-cli.ts";
 import { buildChunks, removedWindow, splitIntoParts } from "../src/budget-audit.ts";
 import { repoDiff, type DiffScope } from "../src/diff-scope.ts";
-import { addShown, emptyShown, measureCoverage, unreadNewCode, withCoverage } from "../src/new-code-coverage.ts";
+import { addShown, emptyShown, measureCoverage, secondPassOutdated, unreadNewCode, withCoverage } from "../src/new-code-coverage.ts";
 import { parseRemoved, removedCodeDef, removedScope } from "../src/removed-code.ts";
 import { parseReport, renderReportUi } from "../src/report-ui.ts";
 import { summarizeReport } from "../src/report-summary.ts";
@@ -118,6 +118,9 @@ test("coverage counts every new line once and names what was not read", () => {
     const removed = { android: { total: 1, sent: 1 }, ios: { total: 0, sent: 0 } };
     const partial = measureCoverage({ androidPath: android, iosPath: ios, scope, shown, removed });
     assert.equal(partial.complete, false);
+    assert.equal(secondPassOutdated({ ...partial, passes: 2 }), false);
+    assert.equal(secondPassOutdated({ ...partial, passes: 2, auditedWith: undefined }), true);
+    assert.equal(secondPassOutdated({ ...partial, auditedWith: undefined }), false);
     assert.deepEqual(partial.unread, [{ platform: "Android", file: "app/Pay.kt", lines: "5" }]);
     for (const side of [partial.android, partial.ios]) assert.equal(side.sent + side.skipped + side.outside + side.unread, side.newLines);
     assert.deepEqual(partial.notScanned.map((item) => item.reason).sort(), ["not Kotlin, Java or Swift code", "test code"]);

@@ -35,11 +35,22 @@ done
 
 json() { node -e 'const v=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))[process.argv[2]];process.stdout.write(v==null?"":String(v))' "$1" "$2"; }
 
+# A second pass made by an older version of the audit is redone from the saved first-pass report.
+second_pass_outdated() {
+  [ -s "$ART/parity-report.first-pass.md" ] && [ -s "$ART/coverage.json" ] || return 1
+  (cd "$APP" && node --experimental-strip-types -e '
+    const { secondPassOutdated } = await import(process.argv[1] + "/src/new-code-coverage.ts");
+    const { readFileSync } = await import("node:fs");
+    process.exit(secondPassOutdated(JSON.parse(readFileSync(process.argv[2], "utf8"))) ? 0 : 1);' "$APP" "$ART/coverage.json" 2>/dev/null) || return 1
+  cp "$ART/parity-report.first-pass.md" "$ART/parity-report.md"
+  echo "ark-publish: the second pass was made by an older audit version; redoing it from the first-pass report" >&2
+}
+
 # A new-code report made before coverage was measured left large files partly unread and did not look at
 # removed code. Publishing it again first audits that remainder and adds it to the same report, so the
 # session can continue here: same folder, no second Jira ticket. MIRROR_AI_SECOND_PASS=off publishes it as it is.
 if [ "${MIRROR_AI_SECOND_PASS:-}" != off ] && [ -n "${MIRROR_AI_ANDROID_PATH:-}" ] && [ -n "${MIRROR_AI_IOS_PATH:-}" ] \
-  && ! grep -q '^## New code coverage$' "$ART/parity-report.md" \
+  && { ! grep -q '^## New code coverage$' "$ART/parity-report.md" || second_pass_outdated; } \
   && node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.exit(r.scope==="project"&&r.diff&&(r.diff.android?.base||r.diff.ios?.base)?0:1)' "$ART/run.json"; then
   code=0
   MIRROR_AI_SECOND_PASS=only bash "$APP/scripts/ark-audit.sh" audit "$MIRROR_AI_ANDROID_PATH" "$MIRROR_AI_IOS_PATH" "$ART" || code=$?

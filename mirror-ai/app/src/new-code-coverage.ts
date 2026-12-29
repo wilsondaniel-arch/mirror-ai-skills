@@ -3,7 +3,7 @@
  * with the text actually sent to the scan model, so the report states how much was
  * read, what was left out on purpose, and names whatever was not read.
  */
-import { compactSource } from "./budget-audit.ts";
+import { compactSource, budgetModelLabel } from "./budget-audit.ts";
 import type { DiffScope, Ranges } from "./diff-scope.ts";
 import { isTestPath } from "./misc-scope.ts";
 import { readSources } from "./scan.ts";
@@ -36,6 +36,8 @@ export interface NewCodeCoverage {
   passes: number;
   /** New lines the second pass audited. */
   secondPassLines?: number;
+  /** Models and prompt versions of the pass that measured this. */
+  auditedWith?: string;
   android: PlatformCoverage;
   ios: PlatformCoverage;
   notScanned: { platform: string; file: string; lines: number; reason: string }[];
@@ -139,6 +141,7 @@ export function measureCoverage(input: {
     version: 1,
     complete: android.unread + ios.unread === 0 && [android, ios].every((item) => item.removedSent >= item.removedLines),
     passes: input.passes ?? 1,
+    auditedWith: budgetModelLabel(),
     ...(input.secondPassLines !== undefined ? { secondPassLines: input.secondPassLines } : {}),
     android,
     ios,
@@ -183,6 +186,11 @@ export function coverageMarkdown(coverage: NewCodeCoverage): string {
     out.push("### Changed files the audit does not read", "", "| Platform | File | New lines | Reason |", "|---|---|---|---|", ...coverage.notScanned.map((item) => `| ${item.platform} | \`${item.file}\` | ${item.lines} | ${item.reason} |`), "");
   }
   return out.join("\n").trimEnd();
+}
+
+/** True for a report completed by a second pass of other models or prompts than today's: that pass is worth redoing. */
+export function secondPassOutdated(coverage: Partial<NewCodeCoverage>): boolean {
+  return coverage.passes === 2 && coverage.auditedWith !== budgetModelLabel();
 }
 
 /** Puts the coverage section before the first module, replacing an earlier one. */
